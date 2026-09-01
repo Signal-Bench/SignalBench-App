@@ -1,0 +1,47 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Outer Safe Zone Guideline (not visible) 66x66dp at 21,21 -->
+
+    <!-- Protocol/Wave Motif -->
+    <!-- Represents the digital logic levels being sniffed -->
+    <path
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="2.5"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"
+        android:pathData="M30,45 L38,45 L38,35 L48,35 L48,45 L58,45 L58,35 L68,35 L68,45 L78,45" />
+
+    <path
+        android:strokeColor="#00B0FF"
+        android:strokeWidth="2"
+        android:strokeLineJoin="round"
+        android:strokeLineCap="round"
+        android:pathData="M30,58 L42,58 L42,48 L52,48 L52,58 L62,58 L62,48 L72,48 L72,58 L78,58" />
+
+    <!-- ESP32 / Chip Symbol -->
+    <path
+        android:fillColor="#1A202C"
+        android:strokeColor="#4A5568"
+        android:strokeWidth="1.5"
+        android:pathData="M44,65 L64,65 L64,75 L44,75 Z" />
+
+    <!-- Connection lines/Pins -->
+    <path
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.5"
+        android:pathData="M46,65 L46,62 M50,65 L50,62 M54,65 L54,62 M58,65 L58,62 M62,65 L62,62" />
+    <path
+        android:strokeColor="#00E5FF"
+        android:strokeWidth="1.5"
+        android:pathData="M46,75 L46,78 M50,75 L50,78 M54,75 L54,78 M58,75 L58,78 M62,75 L62,78" />
+
+    <!-- Glowing Node to signify active sniffing -->
+    <path
+        android:fillColor="#00E5FF"
+        android:pathData="M54,70 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+
+</vector>
