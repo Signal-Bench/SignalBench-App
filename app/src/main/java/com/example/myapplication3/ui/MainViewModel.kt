@@ -315,21 +315,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
         val fileTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(now)
         
-        val content = StringBuilder("SignalBench Export - $protocol\nGenerated: ${dateFormat.format(now)}\n")
-        if (translationMode != TranslationMode.NORMAL) {
-            content.append("Active Translation: $translationMode\n")
-        }
-        content.append("\n")
-
+        val content = StringBuilder("Timestamp,Protocol,Details,TranslationMode,TranslatedData\n")
+        
         buffer.forEach { data ->
             val time = dateFormat.format(Date(data.timestamp))
-            content.append("[$time] ")
+            content.append("$time,$protocol,")
             when(data) {
-                is ProtocolData.I2C -> content.append("I2C: Addr=0x%02X, Op=${data.operation}, Data=${data.data.toHexString()}".format(data.address))
-                is ProtocolData.SPI -> content.append("SPI: MOSI=${data.mosi.toHexString()}, MISO=${data.miso.toHexString()}")
-                is ProtocolData.UART -> content.append("UART: Dir=${data.direction}, Data=${data.data.toHexString()}")
-                is ProtocolData.Raw -> content.append("RAW: ${data.data.toHexString()}")
-                else -> content.append("Event: $data")
+                is ProtocolData.I2C -> content.append("\"Addr=0x%02X, Op=${data.operation}, Data=${data.data.toHexString()}\"".format(data.address))
+                is ProtocolData.SPI -> content.append("\"MOSI=${data.mosi.toHexString()}, MISO=${data.miso.toHexString()}\"")
+                is ProtocolData.UART -> content.append("\"Dir=${data.direction}, Data=${data.data.toHexString()}\"")
+                is ProtocolData.Raw -> content.append("\"${data.data.toHexString()}\"")
+                else -> content.append("\"$data\"")
             }
 
             if (translationMode != TranslationMode.NORMAL) {
@@ -347,15 +343,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         translateModbus(rawData)
                     }
-                    content.append(" | $translationMode: $translated")
+                    content.append(",$translationMode,\"$translated\"")
+                } else {
+                    content.append(",,")
                 }
+            } else {
+                content.append(",,")
             }
             content.append("\n")
         }
 
         val fileName = filenameFormat.value
             .replace("{protocol}", protocol.replace(" ", "_"))
-            .replace("{timestamp}", fileTimestamp) + ".txt"
+            .replace("{timestamp}", fileTimestamp) + ".csv"
 
         saveToFile(fileName, content.toString())
         recordingBuffers[protocol] = mutableListOf<ProtocolData>()

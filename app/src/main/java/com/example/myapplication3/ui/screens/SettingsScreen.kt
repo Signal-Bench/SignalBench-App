@@ -238,6 +238,7 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 HelpItem(q = "How do I connect to my SignalBench?", a = "Ensure your SignalBench is powered on and not connected to any other bluetooth devices. Use the Connect screen to find and select your device.")
                 HelpItem(q = "How does auto-recording work?", a = "Set a Hex Pattern in the Protocol Settings (gear icon). The app will automatically record 1KB of data once that pattern is detected.")
                 HelpItem(q = "Where are my logs saved?", a = "By default, logs are in the app's internal storage. You can change this to any folder on your device in the Logging & Export settings above.")
+                
             }
         }
     }
