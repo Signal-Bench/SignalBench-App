@@ -11,6 +11,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,6 +55,19 @@ fun ProtocolConsoleScreen(
     var showSettings by remember { mutableStateOf(false) }
     var isGraphMaximized by remember { mutableStateOf(false) }
 
+    var isPaused by remember { mutableStateOf(false) }
+    var pausedTraffic by remember { mutableStateOf<List<ProtocolData>?>(null) }
+    var pausedLogicSignals by remember { mutableStateOf<List<SignalData>?>(null) }
+
+    val displayTraffic = if (isPaused) pausedTraffic ?: traffic else traffic
+    val displayLogicSignals = if (isPaused) pausedLogicSignals ?: logicSignals else logicSignals
+
+    LaunchedEffect(displayTraffic) {
+        if (!isPaused && displayTraffic.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.exportStatus.collect { message ->
             snackbarHostState.showSnackbar(message)
@@ -70,6 +85,22 @@ fun ProtocolConsoleScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        if (isPaused) {
+                            isPaused = false
+                            pausedTraffic = null
+                            pausedLogicSignals = null
+                        } else {
+                            isPaused = true
+                            pausedTraffic = traffic
+                            pausedLogicSignals = logicSignals
+                        }
+                    }) {
+                        Icon(
+                            imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            contentDescription = if (isPaused) "Resume" else "Pause"
+                        )
+                    }
                     IconButton(onClick = { viewModel.toggleRecording(title, !isRecording) }) {
                         Icon(
                             imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
@@ -98,7 +129,7 @@ fun ProtocolConsoleScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Real-time Logic Graph Section
-            if (logicSignals.isNotEmpty()) {
+            if (displayLogicSignals.isNotEmpty()) {
                 val graphModifier = if (isGraphMaximized) {
                     Modifier.fillMaxSize()
                 } else {
@@ -109,7 +140,7 @@ fun ProtocolConsoleScreen(
                     modifier = graphModifier.background(Color.Black) // Graphs are technical, keep black background
                 ) {
                     LogicGraph(
-                        signals = logicSignals,
+                        signals = displayLogicSignals,
                         isMaximized = isGraphMaximized,
                         onToggleMaximize = { isGraphMaximized = !isGraphMaximized }
                     )
@@ -122,7 +153,7 @@ fun ProtocolConsoleScreen(
 
             // If graph is maximized, we hide the table to focus on the graph
             if (!isGraphMaximized) {
-                if (traffic.isEmpty()) {
+                if (displayTraffic.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("WAITING FOR DATA...", color = MaterialTheme.colorScheme.outline, fontWeight = FontWeight.Bold)
                     }
@@ -133,7 +164,7 @@ fun ProtocolConsoleScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 16.dp)
                     ) {
-                        items(traffic) { item ->
+                        items(items = displayTraffic, key = { it.stableId }) { item ->
                             DataTableRow(item, dateFormat, translationMode)
                         }
                     }
@@ -315,6 +346,5 @@ fun RowScope.TableCell(text: String, weight: Float, color: Color) {
         color = color,
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,
-        maxLines = 1
     )
 }
