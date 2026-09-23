@@ -89,6 +89,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         "SignalBench_{protocol}_{timestamp}"
     )
 
+    val animationsEnabled: StateFlow<Boolean> = appPreferences.animationsEnabled.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        true
+    )
+
     val scannedDevices: StateFlow<List<BleDevice>> = bleManager.scannedDevices
     val isScanning: StateFlow<Boolean> = bleManager.isScanning
     val connectionState: StateFlow<Int> = bleManager.connectionState
@@ -504,6 +510,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTheme(theme: AppTheme) = viewModelScope.launch { appPreferences.saveTheme(theme) }
+    fun setAnimationsEnabled(enabled: Boolean) = viewModelScope.launch { appPreferences.setAnimationsEnabled(enabled) }
     fun unlockDevMode() = viewModelScope.launch { appPreferences.setDevModeUnlocked(true) }
     fun setMockMode(enabled: Boolean) = viewModelScope.launch { appPreferences.setMockModeEnabled(enabled) }
     fun setBleBypass(enabled: Boolean) = viewModelScope.launch { appPreferences.setBleBypassEnabled(enabled) }

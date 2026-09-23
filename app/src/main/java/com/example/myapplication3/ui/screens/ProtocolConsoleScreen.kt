@@ -1,5 +1,14 @@
 package com.example.myapplication3.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,11 +26,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.myapplication3.data.datastore.TranslationMode
 import com.example.myapplication3.data.model.ProtocolData
 import com.example.myapplication3.ui.MainViewModel
@@ -48,6 +60,8 @@ fun ProtocolConsoleScreen(
     
     val isRecordingMap by viewModel.isRecording.collectAsState()
     val isRecording = isRecordingMap[title] ?: false
+    
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     
     val translationMode by viewModel.getTranslationMode(title).collectAsState(TranslationMode.NORMAL)
     val triggerPattern by viewModel.getTriggerPattern(title).collectAsState("")
@@ -102,10 +116,26 @@ fun ProtocolConsoleScreen(
                         )
                     }
                     IconButton(onClick = { viewModel.toggleRecording(title, !isRecording) }) {
+                        val tint = if (animationsEnabled) {
+                            animateColorAsState(if (isRecording) Color.Red else MaterialTheme.colorScheme.onSurface, label = "recordColor").value
+                        } else {
+                            if (isRecording) Color.Red else MaterialTheme.colorScheme.onSurface
+                        }
+                        
+                        val scale = if (animationsEnabled) {
+                            animateFloatAsState(
+                                targetValue = if (isRecording) 1.2f else 1.0f,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+                                label = "recordScale"
+                            ).value
+                        } else {
+                            if (isRecording) 1.2f else 1.0f
+                        }
                         Icon(
                             imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
                             contentDescription = "Record",
-                            tint = if (isRecording) Color.Red else MaterialTheme.colorScheme.onSurface
+                            tint = tint,
+                            modifier = Modifier.scale(scale)
                         )
                     }
                     IconButton(onClick = { showSettings = true }) {
@@ -152,20 +182,30 @@ fun ProtocolConsoleScreen(
             }
 
             // If graph is maximized, we hide the table to focus on the graph
-            if (!isGraphMaximized) {
+            AnimatedVisibility(
+                visible = !isGraphMaximized,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
                 if (displayTraffic.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text("WAITING FOR DATA...", color = MaterialTheme.colorScheme.outline, fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    DataTableHeader(title)
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = 16.dp)
-                    ) {
-                        items(items = displayTraffic, key = { it.stableId }) { item ->
-                            DataTableRow(item, dateFormat, translationMode)
+                    Column {
+                        DataTableHeader(title)
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = 16.dp)
+                        ) {
+                            items(
+                                items = displayTraffic, 
+                                key = { it.stableId },
+                                contentType = { it::class }
+                            ) { item ->
+                                DataTableRow(item, dateFormat, translationMode, animationsEnabled)
+                            }
                         }
                     }
                 }
@@ -266,10 +306,31 @@ fun DataTableHeader(protocol: String) {
 }
 
 @Composable
-fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode) {
-    val timeStr = dateFormat.format(Date(data.timestamp))
+fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true) {
+    val timeStr = remember(data.timestamp) { dateFormat.format(Date(data.timestamp)) }
     
-    Column {
+    var isVisible by remember { mutableStateOf(!animationsEnabled) }
+    LaunchedEffect(animationsEnabled) {
+        if(animationsEnabled) isVisible = true
+    }
+    
+    val alpha = if (animationsEnabled) {
+        animateFloatAsState(
+            targetValue = if (isVisible) 1f else 0f,
+            animationSpec = spring(stiffness = Spring.StiffnessLow),
+            label = "rowAlpha"
+        ).value
+    } else 1f
+    
+    val scale = if (animationsEnabled) {
+        animateFloatAsState(
+            targetValue = if (isVisible) 1f else 0.95f,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+            label = "rowScale"
+        ).value
+    } else 1f
+
+    Column(modifier = Modifier.alpha(alpha).scale(scale)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

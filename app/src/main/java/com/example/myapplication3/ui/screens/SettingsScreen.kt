@@ -29,6 +29,7 @@ import com.example.myapplication3.ui.MainViewModel
 @Composable
 fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
     val currentTheme by viewModel.themeState.collectAsStateWithLifecycle()
+    val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val isDevModeUnlocked by viewModel.isDevModeUnlocked.collectAsStateWithLifecycle()
     val isMockModeEnabled by viewModel.isMockModeEnabled.collectAsStateWithLifecycle()
     val isBleBypassEnabled by viewModel.isBleBypassEnabled.collectAsStateWithLifecycle()
@@ -91,7 +92,7 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
-            // Theme Selection
+            // Appearance Section
             SettingsSection(title = "Appearance", icon = Icons.Default.Palette) {
                 ListItem(
                     headlineContent = { Text("App Theme") },
@@ -100,6 +101,16 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                         TextButton(onClick = { showThemeDialog = true }) {
                             Text("Change")
                         }
+                    }
+                )
+                ListItem(
+                    headlineContent = { Text("Enable Animations") },
+                    supportingContent = { Text("Toggle UI animations across the app.") },
+                    trailingContent = {
+                        Switch(
+                            checked = animationsEnabled,
+                            onCheckedChange = { viewModel.setAnimationsEnabled(it) }
+                        )
                     }
                 )
             }
