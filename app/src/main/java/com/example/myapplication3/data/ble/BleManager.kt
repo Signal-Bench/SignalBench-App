@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import java.util.*
 
 @SuppressLint("MissingPermission")
@@ -43,30 +45,35 @@ class BleManager private constructor(private val context: Context) {
     val isScanning: StateFlow<Boolean> = _isScanning
 
     private val scope = CoroutineScope(Dispatchers.IO)
+    private var scanJob: Job? = null
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            val device = result.device.toBleDevice()
-            val currentList = _scannedDevices.value.toMutableList()
-            if (currentList.none { it.address == device.address }) {
-                currentList.add(device)
-                _scannedDevices.value = currentList
-            }
+            if (result.rssi < MIN_RSSI_FOR_DISCOVERY) return
+            
+            val device = result.device.toBleDevice(result.rssi)
+            val currentMap = _scannedDevices.value.associateBy { it.address }.toMutableMap()
+            currentMap[device.address] = device
+            
+            _scannedDevices.value = currentMap.values
+                .sortedByDescending { it.rssi }
+                .take(10)
         }
 
         override fun onBatchScanResults(results: List<ScanResult>) {
-            val newDevices = results.map { it.device.toBleDevice() }
-            val currentList = _scannedDevices.value.toMutableList()
-            var changed = false
-            newDevices.forEach { device ->
-                if (currentList.none { it.address == device.address }) {
-                    currentList.add(device)
-                    changed = true
-                }
+            val nearbyResults = results.filter { it.rssi >= MIN_RSSI_FOR_DISCOVERY }
+            if (nearbyResults.isEmpty()) return
+            
+            val currentMap = _scannedDevices.value.associateBy { it.address }.toMutableMap()
+            
+            nearbyResults.forEach { result ->
+                val device = result.device.toBleDevice(result.rssi)
+                currentMap[device.address] = device
             }
-            if (changed) {
-                _scannedDevices.value = currentList
-            }
+            
+            _scannedDevices.value = currentMap.values
+                .sortedByDescending { it.rssi }
+                .take(10)
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -127,12 +134,20 @@ class BleManager private constructor(private val context: Context) {
         _scannedDevices.value = emptyList()
         _isScanning.value = true
         bluetoothAdapter.bluetoothLeScanner?.startScan(scanCallback)
+        
+        scanJob?.cancel()
+        scanJob = scope.launch {
+            delay(5000)
+            stopScan()
+        }
     }
 
     fun stopScan() {
         if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) return
         bluetoothAdapter.bluetoothLeScanner?.stopScan(scanCallback)
         _isScanning.value = false
+        scanJob?.cancel()
+        scanJob = null
     }
 
     fun connect(address: String) {
@@ -193,6 +208,8 @@ class BleManager private constructor(private val context: Context) {
     }
 
     companion object {
+        private const val MIN_RSSI_FOR_DISCOVERY = -60 // Minimum signal strength in dBm to consider a device "nearby"
+
         @Volatile
         private var instance: BleManager? = null
 
