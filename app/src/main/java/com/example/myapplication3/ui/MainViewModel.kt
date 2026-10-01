@@ -282,22 +282,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_isRecording.value[protocol] == true) {
             val buffer = recordingBuffers.getOrPut(protocol) { mutableListOf<ProtocolData>() }
             buffer.add(data)
-            
-            val currentSize = buffer.sumOf { 
-                when(it) {
-                    is ProtocolData.I2C -> it.data.size
-                    is ProtocolData.SPI -> it.mosi.size + it.miso.size
-                    is ProtocolData.CAN -> it.data.size
-                    is ProtocolData.UART -> it.data.size
-                    is ProtocolData.Raw -> it.data.size
-                    else -> 0
-                }
-            }
-            
-            if (currentSize >= 1024) {
-                viewModelScope.launch { exportData(protocol) }
-                toggleRecording(protocol, false)
-            }
         }
     }
 
