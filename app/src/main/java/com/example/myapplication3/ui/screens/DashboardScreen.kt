@@ -90,7 +90,10 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                 ProtocolPage(
                     protocol = protocol,
                     animationsEnabled = animationsEnabled,
-                    onNavigate = onNavigate
+                    onNavigate = { route -> 
+                        viewModel.selectProtocol(protocol.name)
+                        onNavigate(route)
+                    }
                 )
             }
             

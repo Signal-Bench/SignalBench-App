@@ -13,17 +13,17 @@ class TlvDecoderTest {
     @Test
     fun `test decode multiple packets`() {
         val data = byteArrayOf(
-            0x01, 0x03, 0x0A, 0x01, 0x0B, // I2C: Type 1, Len 3, Data [0x0A, 0x01, 0x0B]
-            0x03, 0x02, 0x05, 0x01        // Digital IO: Type 3, Len 2, Data [0x05, 0x01]
+            0x12, 0x03, 0x0A, 0x01, 0x0B, // I2C: Type 18, Len 3, Data [0x0A, 0x01, 0x0B]
+            0x32, 0x02, 0x05, 0x01        // Digital IO: Type 50, Len 2, Data [0x05, 0x01]
         )
         val packets = TlvDecoder.decode(data)
         assertEquals(2, packets.size)
 
-        assertEquals(0x01, packets[0].type)
+        assertEquals(0x12, packets[0].type)
         assertEquals(3, packets[0].length)
         assertArrayEquals(byteArrayOf(0x0A, 0x01, 0x0B), packets[0].value)
 
-        assertEquals(0x03, packets[1].type)
+        assertEquals(0x32, packets[1].type)
         assertEquals(2, packets[1].length)
         assertArrayEquals(byteArrayOf(0x05, 0x01), packets[1].value)
     }
@@ -89,7 +89,7 @@ class TlvDecoderTest {
 
     @Test
     fun `test incomplete packet`() {
-        val data = byteArrayOf(0x01, 0x05, 0x01, 0x02) // Type 1, Len 5, but only 2 bytes available
+        val data = byteArrayOf(0x12, 0x05, 0x01, 0x02) // Type 18, Len 5, but only 2 bytes available
         val packets = TlvDecoder.decode(data)
         assertEquals(0, packets.size)
     }

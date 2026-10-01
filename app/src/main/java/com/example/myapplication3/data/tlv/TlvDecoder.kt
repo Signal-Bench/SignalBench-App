@@ -29,11 +29,11 @@ data class TlvPacket(
 }
 
 object TlvDecoder {
-    const val TYPE_I2C = 0x01
-    const val TYPE_SPI = 0x02
-    const val TYPE_DIGITAL_IO = 0x03
-    const val TYPE_CAN = 0x04
-    const val TYPE_UART = 0x05
+    const val TYPE_I2C = 0x12
+    const val TYPE_SPI = 0x22
+    const val TYPE_DIGITAL_IO = 0x32
+    const val TYPE_CAN = 0x42
+    const val TYPE_UART = 0x51
 
     /**
      * Decodes a byte array into a list of TLV packets and returns the unused bytes.

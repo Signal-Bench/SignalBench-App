@@ -41,7 +41,14 @@ object MockBleEngine {
             val burstBuffer = mutableListOf<Byte>()
             
             repeat(burstSize) {
-                val protocolType = Random.nextInt(1, 6)
+                val protocolTypes = listOf(
+                    TlvDecoder.TYPE_I2C,
+                    TlvDecoder.TYPE_SPI,
+                    TlvDecoder.TYPE_DIGITAL_IO,
+                    TlvDecoder.TYPE_CAN,
+                    TlvDecoder.TYPE_UART
+                )
+                val protocolType = protocolTypes.random()
                 val mockData = when (protocolType) {
                     TlvDecoder.TYPE_I2C -> generateI2C()
                     TlvDecoder.TYPE_SPI -> generateSPI()
