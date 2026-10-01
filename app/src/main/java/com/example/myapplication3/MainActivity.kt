@@ -27,6 +27,7 @@ import com.example.myapplication3.ui.screens.BleScannerScreen
 import com.example.myapplication3.ui.screens.DashboardScreen
 import com.example.myapplication3.ui.screens.ProtocolConsoleScreen
 import com.example.myapplication3.ui.screens.SettingsScreen
+import com.example.myapplication3.ui.screens.SplashScreen
 import com.example.myapplication3.ui.theme.MyApplication3Theme
 
 class MainActivity : ComponentActivity() {
@@ -101,7 +102,20 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
         )
     }
 
-    NavHost(navController = navController, startDestination = Screen.Scanner.route) {
+    NavHost(navController = navController, startDestination = Screen.Splash.route) {
+        composable(Screen.Splash.route) {
+            val lastAddress by viewModel.appPreferences.lastDeviceAddress.collectAsStateWithLifecycle(initialValue = null)
+            val isReconnecting = lastAddress != null
+            
+            SplashScreen(
+                isReconnecting = isReconnecting,
+                onSplashComplete = {
+                    navController.navigate(Screen.Scanner.route) {
+                        popUpTo(Screen.Splash.route) { inclusive = true }
+                    }
+                }
+            )
+        }
         composable(Screen.Scanner.route) {
             BleScannerScreen(
                 viewModel = viewModel,

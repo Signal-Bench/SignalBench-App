@@ -33,7 +33,7 @@ import kotlin.random.Random
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val bleManager = BleManager.getInstance(application)
-    private val appPreferences = AppPreferences(application)
+    val appPreferences = AppPreferences(application)
 
     val themeState: StateFlow<AppTheme> = appPreferences.themeFlow.stateIn(
         viewModelScope,
