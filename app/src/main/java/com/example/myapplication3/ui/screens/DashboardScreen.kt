@@ -26,9 +26,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.myapplication3.ui.FileInfo
 import com.example.myapplication3.ui.MainViewModel
 import com.example.myapplication3.ui.navigation.Screen
+import android.content.Intent
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 data class ProtocolCard(
     val name: String,
@@ -43,6 +51,15 @@ data class ProtocolCard(
 fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     var showDisconnectDialog by remember { mutableStateOf(false) }
+    var showFiles by remember { mutableStateOf(false) }
+    var filesList by remember { mutableStateOf(emptyList<FileInfo>()) }
+    val context = LocalContext.current
+    
+    LaunchedEffect(showFiles) {
+        if (showFiles) {
+            filesList = viewModel.getSavedFiles()
+        }
+    }
 
     val protocols = listOf(
         ProtocolCard("I2C", "Inter-Integrated Circuit. A synchronous, multi-master, multi-slave, packet switched, single-ended, serial communication bus.", Icons.Default.SettingsInputComponent, Screen.I2C.route, MaterialTheme.colorScheme.primary),
@@ -65,12 +82,25 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { onNavigate(Screen.Settings.route) },
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            ) {
-                Icon(Icons.Default.Settings, contentDescription = "Settings")
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                FloatingActionButton(
+                    onClick = { showFiles = !showFiles },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(bottom = 16.dp)
+                ) {
+                    Icon(
+                        if (showFiles) Icons.Default.Memory else Icons.Default.Folder,
+                        contentDescription = if (showFiles) "Protocols" else "Files"
+                    )
+                }
+                FloatingActionButton(
+                    onClick = { onNavigate(Screen.Settings.route) },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = "Settings")
+                }
             }
         },
         floatingActionButtonPosition = FabPosition.End
@@ -80,43 +110,78 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                 .fillMaxSize()
                 .padding(bottom = innerPadding.calculateBottomPadding()) // Respect navigation bar
         ) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier.fillMaxSize()
-            ) { page ->
-                val actualPage = page % protocols.size
-                val protocol = protocols[actualPage]
-                
-                ProtocolPage(
-                    protocol = protocol,
-                    animationsEnabled = animationsEnabled,
-                    onNavigate = onNavigate
-                )
-            }
-            
-            // Home-screen style page indicators at the top
-            Row(
-                Modifier
-                    .statusBarsPadding()
-                    .padding(top = 16.dp)
-                    .height(32.dp)
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val actualCurrentPage = pagerState.currentPage % protocols.size
-                repeat(protocols.size) { iteration ->
-                    val color = if (actualCurrentPage == iteration) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                    val width = if (actualCurrentPage == iteration) 24.dp else 8.dp
-                    
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 4.dp)
-                            .clip(CircleShape)
-                            .background(color)
-                            .size(width = width, height = 8.dp)
+            if (showFiles) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = "Saved Logs",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(start = 16.dp, top = 32.dp, bottom = 16.dp)
                     )
+                    if (filesList.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("No saved files found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 80.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(filesList) { file ->
+                                FileItem(file = file) {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(file.uri, "text/csv")
+                                            flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Open with"))
+                                    } catch (e: Exception) {
+                                        // Ignore or show toast
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val actualPage = page % protocols.size
+                    val protocol = protocols[actualPage]
+                    
+                    ProtocolPage(
+                        protocol = protocol,
+                        animationsEnabled = animationsEnabled,
+                        onNavigate = onNavigate
+                    )
+                }
+                
+                // Home-screen style page indicators at the top
+                Row(
+                    Modifier
+                        .statusBarsPadding()
+                        .padding(top = 16.dp)
+                        .height(32.dp)
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val actualCurrentPage = pagerState.currentPage % protocols.size
+                    repeat(protocols.size) { iteration ->
+                        val color = if (actualCurrentPage == iteration) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                        val width = if (actualCurrentPage == iteration) 24.dp else 8.dp
+                        
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 4.dp)
+                                .clip(CircleShape)
+                                .background(color)
+                                .size(width = width, height = 8.dp)
+                        )
+                    }
                 }
             }
         }
@@ -272,6 +337,67 @@ fun ProtocolPage(
                 fontWeight = FontWeight.Bold,
                 color = protocol.color,
                 letterSpacing = 2.sp
+            )
+        }
+    }
+}
+
+@Composable
+fun FileItem(file: FileInfo, onClick: () -> Unit) {
+    val dateFormat = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault())
+    val formattedDate = dateFormat.format(Date(file.lastModified))
+    
+    // Attempt to extract protocol from standard format "SignalBench_{protocol}_{timestamp}.csv"
+    val protocolMatch = Regex("SignalBench_([^_]+)_").find(file.name)
+    val protocol = protocolMatch?.groupValues?.get(1)?.replace("_", " ") ?: "CSV Data"
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clickable { onClick() },
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .padding(16.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.Memory,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = protocol,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(16.dp))
+                    Text(
+                        text = formattedDate,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Text(
+                text = "${file.size / 1024} KB",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
