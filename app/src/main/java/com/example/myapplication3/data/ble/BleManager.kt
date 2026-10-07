@@ -207,6 +207,30 @@ class BleManager private constructor(private val context: Context) {
         }
     }
 
+    fun sendData(data: ByteArray) {
+        val gatt = bluetoothGatt ?: return
+        val serviceUuid = UUID.fromString(UART_SERVICE_UUID)
+        val rxCharUuid = UUID.fromString(UART_RX_CHAR_UUID)
+
+        val service = gatt.getService(serviceUuid)
+        if (service == null) {
+            Log.e("BleManager", "Service not found for sending data")
+            return
+        }
+
+        val characteristic = service.getCharacteristic(rxCharUuid)
+        if (characteristic == null) {
+            Log.e("BleManager", "RX Characteristic not found for sending data")
+            return
+        }
+
+        characteristic.value = data
+        val success = gatt.writeCharacteristic(characteristic)
+        if (!success) {
+            Log.e("BleManager", "Failed to initiate characteristic write")
+        }
+    }
+
     companion object {
         private const val MIN_RSSI_FOR_DISCOVERY = -60 // Minimum signal strength in dBm to consider a device "nearby"
 

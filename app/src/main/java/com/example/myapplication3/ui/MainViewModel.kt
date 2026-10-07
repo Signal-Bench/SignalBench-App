@@ -524,6 +524,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         rawEntryIndex = 0
     }
 
+    fun selectProtocol(protocolName: String) {
+        val code = when (protocolName) {
+            "I2C" -> TlvDecoder.TYPE_I2C
+            "SPI" -> TlvDecoder.TYPE_SPI
+            "Digital IO" -> TlvDecoder.TYPE_DIGITAL_IO
+            "CAN" -> TlvDecoder.TYPE_CAN
+            "UART" -> TlvDecoder.TYPE_UART
+            else -> null
+        }
+        if (code != null) {
+            bleManager.sendData(byteArrayOf(code.toByte()))
+        }
+    }
+
     fun clearTraffic(type: String) {
         when (type) {
             "I2C" -> {
