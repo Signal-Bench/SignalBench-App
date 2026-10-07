@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.util.Log
+import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,6 +30,13 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.random.Random
+
+data class FileInfo(
+    val name: String,
+    val lastModified: Long,
+    val size: Long,
+    val uri: Uri
+)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -391,6 +399,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun getTranslationMode(protocol: String) = appPreferences.getTranslationMode(protocol)
     fun getTriggerPattern(protocol: String) = appPreferences.getTriggerPattern(protocol)
+
+    fun getSavedFiles(): List<FileInfo> {
+        val path = exportPath.value
+        val filesList = mutableListOf<FileInfo>()
+        
+        try {
+            if (path == null) {
+                val baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                val logsDir = File(baseDir, "SignalBench/logs")
+                if (logsDir.exists() && logsDir.isDirectory) {
+                    logsDir.listFiles()?.forEach { file ->
+                        if (file.isFile && file.name.endsWith(".csv")) {
+                            filesList.add(
+                                FileInfo(
+                                    name = file.name,
+                                    lastModified = file.lastModified(),
+                                    size = file.length(),
+                                    uri = FileProvider.getUriForFile(
+                                        getApplication(),
+                                        "${getApplication<Application>().packageName}.fileprovider",
+                                        file
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+            } else {
+                val directoryUri = Uri.parse(path)
+                val dir = DocumentFile.fromTreeUri(getApplication(), directoryUri)
+                dir?.listFiles()?.forEach { file ->
+                    if (file.isFile && file.name?.endsWith(".csv") == true) {
+                        filesList.add(
+                            FileInfo(
+                                name = file.name ?: "Unknown",
+                                lastModified = file.lastModified(),
+                                size = file.length(),
+                                uri = file.uri
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.e("MainViewModel", "Error fetching files: ${e.message}")
+        }
+        
+        return filesList.sortedByDescending { it.lastModified }
+    }
 
     fun setTranslationMode(protocol: String, mode: TranslationMode) {
         viewModelScope.launch { appPreferences.setTranslationMode(protocol, mode) }
