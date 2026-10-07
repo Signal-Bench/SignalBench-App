@@ -88,7 +88,9 @@ fun BleScannerScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            ConnectionStatusCard(connectionState, viewModel::disconnect)
+            if (connectionState != BluetoothProfile.STATE_DISCONNECTED) {
+                ConnectionStatusCard(connectionState, viewModel::disconnect)
+            }
 
             if (scannedDevices.isEmpty() && !isScanning) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -100,6 +102,9 @@ fun BleScannerScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item {
+                        DeviceListHeader()
+                    }
                     items(scannedDevices) { device ->
                         DeviceItem(device = device, onClick = { viewModel.connect(device) })
                     }
@@ -186,6 +191,39 @@ fun DeviceItem(device: BleDevice, onClick: () -> Unit) {
                 text = "${device.rssi} dBm",
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (device.rssi > -70) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+@Composable
+fun DeviceListHeader() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "Device Name",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "MAC Address",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Strength",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Bold
             )
         }
     }
