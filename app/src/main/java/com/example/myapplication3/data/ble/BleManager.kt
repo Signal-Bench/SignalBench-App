@@ -137,7 +137,7 @@ class BleManager private constructor(private val context: Context) {
         
         scanJob?.cancel()
         scanJob = scope.launch {
-            delay(5000)
+            delay(2000)
             stopScan()
         }
     }
