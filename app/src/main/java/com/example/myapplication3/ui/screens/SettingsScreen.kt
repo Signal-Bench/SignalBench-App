@@ -121,7 +121,7 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                     headlineContent = { Text("Export Location") },
                     supportingContent = { 
                         val displayPath = if (exportPath == null) {
-                            "Default: App Internal Folder"
+                            "Internal/Documents/SignalBench/logs"
                         } else {
                             Uri.parse(exportPath!!).path?.substringAfterLast(":") ?: "Custom Folder"
                         }

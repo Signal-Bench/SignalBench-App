@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -32,6 +33,9 @@ import com.example.myapplication3.ui.FileInfo
 import com.example.myapplication3.ui.MainViewModel
 import com.example.myapplication3.ui.navigation.Screen
 import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import java.text.SimpleDateFormat
@@ -50,6 +54,7 @@ data class ProtocolCard(
 @Composable
 fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val exportPath by viewModel.exportPath.collectAsStateWithLifecycle()
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var filesList by remember { mutableStateOf(emptyList<FileInfo>()) }
@@ -123,20 +128,82 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                             Text("No saved files found", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     } else {
+                        var expandedMenuFile by remember { mutableStateOf<FileInfo?>(null) }
                         LazyColumn(
                             contentPadding = PaddingValues(bottom = 80.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             items(filesList) { file ->
-                                FileItem(file = file) {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_VIEW).apply {
-                                            setDataAndType(file.uri, "text/csv")
-                                            flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                Box {
+                                    FileItem(
+                                        file = file,
+                                        onClick = {
+                                            try {
+                                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(file.uri, "text/csv")
+                                                    flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                                }
+                                                context.startActivity(Intent.createChooser(intent, "Open with"))
+                                            } catch (e: Exception) {
+                                                // Ignore or show toast
+                                            }
+                                        },
+                                        onLongClick = {
+                                            expandedMenuFile = file
                                         }
-                                        context.startActivity(Intent.createChooser(intent, "Open with"))
-                                    } catch (e: Exception) {
-                                        // Ignore or show toast
+                                    )
+                                    DropdownMenu(
+                                        expanded = expandedMenuFile == file,
+                                        onDismissRequest = { expandedMenuFile = null }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Share") },
+                                            onClick = {
+                                                expandedMenuFile = null
+                                                try {
+                                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/csv"
+                                                        putExtra(Intent.EXTRA_STREAM, file.uri)
+                                                        flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                                    }
+                                                    context.startActivity(Intent.createChooser(intent, "Share File"))
+                                                } catch (e: Exception) {
+                                                    // ignore
+                                                }
+                                            },
+                                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Open file location") },
+                                            onClick = {
+                                                expandedMenuFile = null
+                                                try {
+                                                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                        setDataAndType(file.uri, "resource/folder")
+                                                    }
+                                                    if (intent.resolveActivity(context.packageManager) != null) {
+                                                        context.startActivity(intent)
+                                                    } else {
+                                                        val dirUri = if (exportPath != null) {
+                                                            val treeUri = Uri.parse(exportPath)
+                                                            DocumentsContract.buildDocumentUriUsingTree(
+                                                                treeUri,
+                                                                DocumentsContract.getTreeDocumentId(treeUri)
+                                                            )
+                                                        } else {
+                                                            Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADocuments%2FSignalBench%2Flogs")
+                                                        }
+                                                        val fallbackIntent = Intent(Intent.ACTION_VIEW).apply {
+                                                            setDataAndType(dirUri, "vnd.android.document/directory")
+                                                        }
+                                                        context.startActivity(fallbackIntent)
+                                                    }
+                                                } catch (e: Exception) {
+                                                    // ignore
+                                                }
+                                            },
+                                            leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) }
+                                        )
                                     }
                                 }
                             }
@@ -342,8 +409,9 @@ fun ProtocolPage(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun FileItem(file: FileInfo, onClick: () -> Unit) {
+fun FileItem(file: FileInfo, onClick: () -> Unit, onLongClick: () -> Unit) {
     val dateFormat = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault())
     val formattedDate = dateFormat.format(Date(file.lastModified))
     
@@ -355,7 +423,10 @@ fun FileItem(file: FileInfo, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clickable { onClick() },
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Row(
