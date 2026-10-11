@@ -534,7 +534,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> null
         }
         if (code != null) {
+            Log.d("MainViewModel", "Sending protocol identifier to ESP32: 0x${code.toString(16)}")
             bleManager.sendData(byteArrayOf(code.toByte()))
+        } else {
+            Log.e("MainViewModel", "Unknown protocol name: $protocolName")
+        }
+    }
+
+    fun sendRawBytes(hexString: String) {
+        try {
+            val bytes = hexString.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            bleManager.sendData(bytes)
+            Log.d("MainViewModel", "Manually sent ${bytes.size} bytes: $hexString")
+        } catch (e: Exception) {
+            Log.e("MainViewModel", "Invalid hex string: $hexString", e)
         }
     }
 

@@ -5,6 +5,7 @@ import android.bluetooth.*
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import com.example.myapplication3.data.model.BleDevice
 import com.example.myapplication3.data.model.toBleDevice
@@ -19,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import java.util.*
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @SuppressLint("MissingPermission")
 class BleManager private constructor(private val context: Context) {
@@ -46,6 +48,41 @@ class BleManager private constructor(private val context: Context) {
 
     private val scope = CoroutineScope(Dispatchers.IO)
     private var scanJob: Job? = null
+
+    // GATT Operation Queue to serialize requests and avoid Busy (201) errors
+    private val gattQueue = ConcurrentLinkedQueue<() -> Boolean>()
+    @Volatile private var isGattBusy = false
+
+    private fun enqueueOperation(operation: () -> Boolean) {
+        gattQueue.add(operation)
+        if (!isGattBusy) {
+            processNextOperation()
+        }
+    }
+
+    private fun processNextOperation() {
+        if (gattQueue.isEmpty()) {
+            isGattBusy = false
+            return
+        }
+        isGattBusy = true
+        val operation = gattQueue.poll()
+        if (operation != null) {
+            val success = operation()
+            if (!success) {
+                // If the operation failed to initiate, it won't trigger a callback, so complete immediately
+                Log.w("BleManager", "GATT operation failed to start, advancing queue.")
+                completeOperation()
+            }
+        } else {
+            isGattBusy = false
+        }
+    }
+
+    private fun completeOperation() {
+        isGattBusy = false
+        processNextOperation()
+    }
 
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -86,26 +123,42 @@ class BleManager private constructor(private val context: Context) {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             _connectionState.value = newState
             if (newState == BluetoothProfile.STATE_CONNECTED) {
-                Log.d("BleManager", "Connected to GATT server. Requesting MTU...")
-                gatt.requestMtu(512)
+                Log.d("BleManager", "Connected to GATT server. Discovering services...")
+                gattQueue.clear()
+                isGattBusy = false
+                enqueueOperation { gatt.discoverServices() }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 Log.d("BleManager", "Disconnected from GATT server.")
+                gattQueue.clear()
+                isGattBusy = false
                 bluetoothGatt = null
             }
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             Log.d("BleManager", "MTU changed to: $mtu, status: $status")
-            gatt.discoverServices()
+            completeOperation()
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            completeOperation()
             if (status == BluetoothGatt.GATT_SUCCESS) {
-                Log.d("BleManager", "Services discovered.")
+                Log.d("BleManager", "Services discovered. Queuing MTU request and Notifications.")
+                enqueueOperation { gatt.requestMtu(512) }
                 enableNotifications(gatt)
             } else {
                 Log.w("BleManager", "onServicesDiscovered received: $status")
             }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            Log.d("BleManager", "Descriptor write completed with status: $status")
+            completeOperation()
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            Log.d("BleManager", "Characteristic write completed with status: $status")
+            completeOperation()
         }
 
         @Deprecated("Deprecated in Java")
@@ -176,11 +229,11 @@ class BleManager private constructor(private val context: Context) {
 
         Log.d("BleManager", "Found Target Service: $serviceUuid")
         val characteristic = service.getCharacteristic(txCharUuid)
-        
+
         if (characteristic == null) {
             Log.e("BleManager", "TX Characteristic ($txCharUuid) NOT found!")
             Log.d("BleManager", "Available characteristics for this service:")
-            service.characteristics.forEach { 
+            service.characteristics.forEach {
                 Log.d("BleManager", " - Char UUID: ${it.uuid} [Properties: ${it.properties}]")
             }
             return
@@ -193,15 +246,19 @@ class BleManager private constructor(private val context: Context) {
             UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         )
         if (descriptor != null) {
-            // Check if characteristic supports Notify or Indicate
-            val properties = characteristic.properties
-            if ((properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
-                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-            } else if ((properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) {
-                descriptor.value = BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+            enqueueOperation {
+                // Check if characteristic supports Notify or Indicate
+                val properties = characteristic.properties
+                if ((properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0) {
+                    descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                } else if ((properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0) {
+                    descriptor.value = BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                }
+                
+                val success = gatt.writeDescriptor(descriptor)
+                Log.d("BleManager", "Descriptor write enqueued and initiated: $success")
+                success
             }
-            val success = gatt.writeDescriptor(descriptor)
-            Log.d("BleManager", "Descriptor write initiated: $success")
         } else {
             Log.e("BleManager", "CCCD Descriptor (2902) not found!")
         }
@@ -209,25 +266,66 @@ class BleManager private constructor(private val context: Context) {
 
     fun sendData(data: ByteArray) {
         val gatt = bluetoothGatt ?: return
-        val serviceUuid = UUID.fromString(UART_SERVICE_UUID)
-        val rxCharUuid = UUID.fromString(UART_RX_CHAR_UUID)
+        val rxCharUuid1 = UUID.fromString(UART_RX_CHAR_UUID)
+        val rxCharUuid2 = UUID.fromString("0000fff1-0000-1000-8000-00805f9b34fb") // Fallback for ESP32 0xFFF1
 
-        val service = gatt.getService(serviceUuid)
-        if (service == null) {
-            Log.e("BleManager", "Service not found for sending data")
-            return
+        var characteristic: BluetoothGattCharacteristic? = null
+        for (service in gatt.services) {
+            characteristic = service.getCharacteristic(rxCharUuid1) ?: service.getCharacteristic(rxCharUuid2)
+            if (characteristic != null) {
+                break
+            }
         }
 
-        val characteristic = service.getCharacteristic(rxCharUuid)
         if (characteristic == null) {
-            Log.e("BleManager", "RX Characteristic not found for sending data")
+            Log.e("BleManager", "RX Characteristic not found for sending data. Available characteristics:")
+            gatt.services.forEach { s ->
+                s.characteristics.forEach { c ->
+                    Log.e("BleManager", " - ${c.uuid} (Properties: ${c.properties})")
+                }
+            }
             return
         }
 
-        characteristic.value = data
-        val success = gatt.writeCharacteristic(characteristic)
-        if (!success) {
-            Log.e("BleManager", "Failed to initiate characteristic write")
+        val writeType = if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
+            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        } else {
+            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        }
+
+        enqueueOperation {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val success = gatt.writeCharacteristic(characteristic, data, writeType)
+                if (success != BluetoothStatusCodes.SUCCESS) {
+                    if (success == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY) {
+                        Log.w("BleManager", "GATT Write Request Busy (Code: 201), attempting to send anyway via legacy method as fallback")
+                        @Suppress("DEPRECATION")
+                        characteristic.value = data
+                        characteristic.writeType = writeType
+                        @Suppress("DEPRECATION")
+                        gatt.writeCharacteristic(characteristic)
+                    } else {
+                        Log.e("BleManager", "Failed to initiate characteristic write (API 33+), code: $success")
+                        false
+                    }
+                } else {
+                    Log.d("BleManager", "Characteristic write successfully initiated (API 33+)")
+                    true
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                characteristic.value = data
+                characteristic.writeType = writeType
+                @Suppress("DEPRECATION")
+                val success = gatt.writeCharacteristic(characteristic)
+                if (!success) {
+                    Log.e("BleManager", "Failed to initiate characteristic write (Legacy)")
+                    false
+                } else {
+                    Log.d("BleManager", "Characteristic write successfully initiated (Legacy)")
+                    true
+                }
+            }
         }
     }
 

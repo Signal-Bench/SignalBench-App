@@ -231,6 +231,39 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
                             )
                         }
                     )
+                    
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                    
+                    var manualBytes by remember { mutableStateOf("") }
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Text("Manual Byte Sender (Hex)", style = MaterialTheme.typography.labelMedium)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = manualBytes,
+                                onValueChange = { manualBytes = it },
+                                modifier = Modifier.weight(1f),
+                                placeholder = { Text("e.g. 12 or 42FF") },
+                                singleLine = true
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { 
+                                    viewModel.sendRawBytes(manualBytes) 
+                                    manualBytes = ""
+                                },
+                                enabled = manualBytes.isNotEmpty()
+                            ) {
+                                Text("Send")
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "Send arbitrary hex bytes directly to the connected ESP32's RX characteristic.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.Gray
+                        )
+                    }
                 }
             }
 
