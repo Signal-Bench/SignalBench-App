@@ -18,7 +18,9 @@ import com.example.myapplication3.data.datastore.AppTheme
 import com.example.myapplication3.data.datastore.TranslationMode
 import com.example.myapplication3.data.model.BleDevice
 import com.example.myapplication3.data.model.ProtocolData
+import com.example.myapplication3.data.tlv.SbFrameDecoder
 import com.example.myapplication3.data.tlv.TlvDecoder
+import com.example.myapplication3.data.tlv.TlvPacket
 import com.example.myapplication3.service.BackgroundBleService
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
@@ -131,6 +133,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _rawTraffic = MutableStateFlow<List<ProtocolData.Raw>>(emptyList())
     val rawTraffic: StateFlow<List<ProtocolData.Raw>> = _rawTraffic
 
+    // Latest fuel-gauge report from the SignalBench board (SB frame, TLV 0xB0), null until one arrives.
+    private val _batteryStatus = MutableStateFlow<ProtocolData.Battery?>(null)
+    val batteryStatus: StateFlow<ProtocolData.Battery?> = _batteryStatus
+
     private var rawEntryIndex = 0
     private var bleAccumulator = byteArrayOf()
 
@@ -232,20 +238,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         
         checkTriggerAndRecord("Raw Data", rawEntry)
 
-        // Accumulate data for TLV decoding to handle fragmentation
+        // SignalBench firmware sends exactly one complete SB frame ("SB" header + TLVs) per
+        // notification, so it is decoded per notification with no accumulator.
+        if (SbFrameDecoder.isSbFrame(data)) {
+            val frame = SbFrameDecoder.decode(data) ?: return // corrupt/truncated: drop whole frame
+            frame.items.forEach { handleProtocolData(it) }
+            // Transports this decoder doesn't model (I2C/SPI/DIO) keep the existing TLV mapping.
+            frame.otherTlvs.forEach { tlv ->
+                handleProtocolData(TlvDecoder.parseProtocolData(TlvPacket(tlv.type, tlv.value.size, tlv.value)))
+            }
+            return
+        }
+
+        // Bare TLV stream (mock mode / older firmware): accumulate to handle fragmentation
         bleAccumulator += data
         val (packets, remainder) = TlvDecoder.decodeWithRemainder(bleAccumulator)
         bleAccumulator = remainder
 
         packets.forEach { packet ->
-            val protocolData = TlvDecoder.parseProtocolData(packet)
-            val protocolName = getProtocolName(protocolData)
-            
-            _protocolEvents.emit(protocolData)
-            updateTraffic(protocolData)
-            updateLogicGraphs(protocolData)
-            checkTriggerAndRecord(protocolName, protocolData)
+            handleProtocolData(TlvDecoder.parseProtocolData(packet))
         }
+    }
+
+    private suspend fun handleProtocolData(protocolData: ProtocolData) {
+        val protocolName = getProtocolName(protocolData)
+
+        _protocolEvents.emit(protocolData)
+        updateTraffic(protocolData)
+        updateLogicGraphs(protocolData)
+        checkTriggerAndRecord(protocolName, protocolData)
     }
 
     private fun getProtocolName(data: ProtocolData): String = when(data) {
@@ -255,6 +276,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         is ProtocolData.CAN -> "CAN"
         is ProtocolData.UART -> "UART"
         is ProtocolData.Raw -> "Raw Data"
+        is ProtocolData.Battery -> "Battery"
         else -> "Unknown"
     }
 
@@ -265,6 +287,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is ProtocolData.DigitalIO -> _digitalIoTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.CAN -> _canTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.UART -> _uartTraffic.update { (listOf(data) + it).take(200) }
+            is ProtocolData.Battery -> _batteryStatus.value = data
             else -> {}
         }
     }
