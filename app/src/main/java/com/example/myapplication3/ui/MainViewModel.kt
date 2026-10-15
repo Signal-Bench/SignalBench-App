@@ -11,7 +11,10 @@ import androidx.core.content.FileProvider
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.myapplication3.data.ble.BenchControlProtocol
+import com.example.myapplication3.data.ble.BenchController
 import com.example.myapplication3.data.ble.BleManager
+import com.example.myapplication3.data.ble.CommandResult
 import com.example.myapplication3.data.ble.MockBleEngine
 import com.example.myapplication3.data.datastore.AppPreferences
 import com.example.myapplication3.data.datastore.AppTheme
@@ -19,6 +22,7 @@ import com.example.myapplication3.data.datastore.TranslationMode
 import com.example.myapplication3.data.model.BleDevice
 import com.example.myapplication3.data.model.ProtocolData
 import com.example.myapplication3.data.tlv.SbFrameDecoder
+import com.example.myapplication3.data.tlv.StatusPacketDecoder
 import com.example.myapplication3.data.tlv.TlvDecoder
 import com.example.myapplication3.data.tlv.TlvPacket
 import com.example.myapplication3.service.BackgroundBleService
@@ -137,6 +141,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _batteryStatus = MutableStateFlow<ProtocolData.Battery?>(null)
     val batteryStatus: StateFlow<ProtocolData.Battery?> = _batteryStatus
 
+    // ---- Board status + BLE control channel (docs/BLE_CONTROL_APP_GUIDE.md) ----
+
+    // From the 3-byte prefix on every data packet. null = unknown (no packet yet, or gauge unavailable).
+    private val _batteryPercent = MutableStateFlow<Int?>(null)
+    val batteryPercent: StateFlow<Int?> = _batteryPercent
+
+    // Human-readable names of the error bits currently set; empty list = no errors.
+    private val _fpgaErrors = MutableStateFlow<List<String>>(emptyList())
+    val fpgaErrors: StateFlow<List<String>> = _fpgaErrors
+    private val _mcuErrors = MutableStateFlow<List<String>>(emptyList())
+    val mcuErrors: StateFlow<List<String>> = _mcuErrors
+
+    // True when the connected board's firmware accepts commands (has the Reply characteristic).
+    val hasControlChannel: StateFlow<Boolean> = bleManager.hasControlChannel
+
+    // Commands to the board. The wrapper functions below are the easy way in; call this directly
+    // when you need the typed result (see CommandResult).
+    val benchController = BenchController(
+        send = { bleManager.sendCommand(it) },
+        replies = bleManager.controlReplies,
+        channelAvailable = { bleManager.hasControlChannel.value }
+    )
+
+    // GET_INFO result (capability bits say which controls to show). Fetched automatically on connect.
+    private val _deviceInfo = MutableStateFlow<BenchControlProtocol.DeviceInfo?>(null)
+    val deviceInfo: StateFlow<BenchControlProtocol.DeviceInfo?> = _deviceInfo
+
+    // Last GET_STATUS result, set by refreshBoardStatus().
+    private val _boardStatus = MutableStateFlow<BenchControlProtocol.BoardStatus?>(null)
+    val boardStatus: StateFlow<BenchControlProtocol.BoardStatus?> = _boardStatus
+
+    // Outcome of the last command, for a snackbar/toast. Call clearCommandMessage() once shown.
+    private val _lastCommandMessage = MutableStateFlow<String?>(null)
+    val lastCommandMessage: StateFlow<String?> = _lastCommandMessage
+
     private var rawEntryIndex = 0
     private var bleAccumulator = byteArrayOf()
 
@@ -194,6 +233,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .onEach { processRawData(it) }
             .launchIn(viewModelScope)
 
+        // Control channel: read capabilities as soon as a board with the Reply characteristic connects.
+        bleManager.hasControlChannel
+            .onEach { available -> if (available) refreshBoardInfo() }
+            .launchIn(viewModelScope)
+
+        // Forget the previous board's status on disconnect.
+        bleManager.connectionState
+            .filter { it == BluetoothProfile.STATE_DISCONNECTED }
+            .onEach {
+                _batteryPercent.value = null
+                _fpgaErrors.value = emptyList()
+                _mcuErrors.value = emptyList()
+                _deviceInfo.value = null
+                _boardStatus.value = null
+                _lastCommandMessage.value = null
+            }
+            .launchIn(viewModelScope)
+
         combine(isMockModeEnabled, isPreambleModeEnabled, preambleEncoding) { mock, preamble, encoding ->
             Triple(mock, preamble, encoding)
         }.onEach { (mock, preamble, encoding) ->
@@ -223,7 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun startMockTraffic(preambleMode: Boolean = false, encoding: TranslationMode = TranslationMode.ASCII) {
         mockJob?.cancel()
         mockJob = viewModelScope.launch {
-            MockBleEngine.generateMockTraffic(preambleMode, encoding).collect { processRawData(it) }
+            MockBleEngine.generateMockTraffic(preambleMode, encoding).collect { processRawData(it, fromBoard = false) }
         }
     }
 
@@ -232,11 +289,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mockJob = null
     }
 
-    private suspend fun processRawData(data: ByteArray) {
+    // fromBoard = false for mock traffic, which must never reach StatusPacketDecoder (random mock
+    // bytes can pass its checks and would show a fake battery % / error banner).
+    private suspend fun processRawData(data: ByteArray, fromBoard: Boolean = true) {
         val rawEntry = ProtocolData.Raw(data, ++rawEntryIndex)
         _rawTraffic.update { (listOf(rawEntry) + it).take(500) }
         
         checkTriggerAndRecord("Raw Data", rawEntry)
+
+        // Current firmware: [battery %][FPGA errors][MCU errors] 01 01 <transport> + TLVs, one packet
+        // per notification. Decoded strictly; anything that doesn't fit falls through to the older
+        // SB-frame and bare-TLV paths below, unchanged.
+        val statusPacket = if (fromBoard) StatusPacketDecoder.decode(data) else null
+        if (statusPacket != null) {
+            _batteryPercent.value = statusPacket.batteryPercent
+            _fpgaErrors.value = statusPacket.fpgaErrors
+            _mcuErrors.value = statusPacket.mcuErrors
+            // Same TLVs as inside SB frames, so they go through the same mapping as the SB branch.
+            val frame = StatusPacketDecoder.toSbFrame(data) ?: return
+            frame.items.forEach { handleProtocolData(it) }
+            frame.otherTlvs.forEach { tlv ->
+                handleProtocolData(TlvDecoder.parseProtocolData(TlvPacket(tlv.type, tlv.value.size, tlv.value)))
+            }
+            return
+        }
 
         // SignalBench firmware sends exactly one complete SB frame ("SB" header + TLVs) per
         // notification, so it is decoded per notification with no accumulator.
@@ -572,6 +648,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Log.e("MainViewModel", "Invalid hex string: $hexString", e)
         }
+    }
+
+    // ---- Board commands (BLE control channel). Each posts its outcome to lastCommandMessage. ----
+
+    // A command can finish after the link dropped (e.g. its 2 s timeout); its result is then stale.
+    private val isConnected: Boolean
+        get() = bleManager.connectionState.value == BluetoothProfile.STATE_CONNECTED
+
+    private fun postCommandMessage(message: String) {
+        if (isConnected) _lastCommandMessage.value = message
+    }
+
+    fun refreshBoardInfo() = viewModelScope.launch {
+        val result = benchController.getInfo()
+        if (!isConnected) return@launch
+        if (result is CommandResult.Ok) _deviceInfo.value = result.value
+        else postCommandMessage(result.message)
+    }
+
+    fun refreshBoardStatus() = viewModelScope.launch {
+        val result = benchController.getStatus()
+        if (!isConnected) return@launch
+        if (result is CommandResult.Ok) _boardStatus.value = result.value
+        postCommandMessage(result.message)
+    }
+
+    /** Ask for confirmation in the UI first. On battery the BLE link drops 1-2 s later (expected). */
+    fun powerOffBoard() = viewModelScope.launch {
+        postCommandMessage(benchController.powerOff().message)
+    }
+
+    /** channel 0..3, baud 300..1000000. Current FPGA builds answer "can't do that yet". */
+    fun setUartBaud(channel: Int, baud: Long) = viewModelScope.launch {
+        postCommandMessage(benchController.setBaud(channel, baud).message)
+    }
+
+    /**
+     * 0 I2C, 1 SPI, 2 DIO, 3 CAN, 4 UART, or BenchControlProtocol.TRANSPORT_ALL to show everything
+     * again (sniffer build only; the raw build answers BAD_ARGUMENT to ALL). Opt-in: not called by
+     * the existing picker.
+     */
+    fun setBoardMode(transport: Int) = viewModelScope.launch {
+        postCommandMessage(benchController.setMode(transport).message)
+    }
+
+    fun setStreamEnabled(enabled: Boolean) = viewModelScope.launch {
+        postCommandMessage(benchController.setStreamEnabled(enabled).message)
+    }
+
+    fun clearCommandMessage() {
+        _lastCommandMessage.value = null
     }
 
     fun clearTraffic(type: String) {

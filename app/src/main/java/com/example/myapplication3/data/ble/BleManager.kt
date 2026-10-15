@@ -43,6 +43,18 @@ class BleManager private constructor(private val context: Context) {
     )
     val receivedData: SharedFlow<ByteArray> = _receivedData
 
+    // BLE control channel (docs/BLE_CONTROL_PROTOCOL.md): command replies arrive on their own
+    // characteristic (0x0013) and never reach receivedData. Consumed by BenchController.
+    private val _controlReplies = MutableSharedFlow<ByteArray>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val controlReplies: SharedFlow<ByteArray> = _controlReplies
+
+    // True once the connected board has shown a Reply characteristic (new firmware); false on old firmware.
+    private val _hasControlChannel = MutableStateFlow(false)
+    val hasControlChannel: StateFlow<Boolean> = _hasControlChannel
+
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning
 
@@ -132,6 +144,7 @@ class BleManager private constructor(private val context: Context) {
                 gattQueue.clear()
                 isGattBusy = false
                 bluetoothGatt = null
+                _hasControlChannel.value = false
             }
         }
 
@@ -153,6 +166,10 @@ class BleManager private constructor(private val context: Context) {
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
             Log.d("BleManager", "Descriptor write completed with status: $status")
+            // Commands are enabled only once the Reply CCCD write has really succeeded.
+            if (descriptor.characteristic.uuid == CONTROL_REPLY_UUID && status == BluetoothGatt.GATT_SUCCESS) {
+                _hasControlChannel.value = true
+            }
             completeOperation()
         }
 
@@ -169,7 +186,7 @@ class BleManager private constructor(private val context: Context) {
             @Suppress("DEPRECATION")
             val data = characteristic.value
             if (data != null) {
-                scope.launch { _receivedData.emit(data) }
+                routeNotification(characteristic, data)
             }
         }
 
@@ -178,6 +195,15 @@ class BleManager private constructor(private val context: Context) {
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
+            routeNotification(characteristic, value)
+        }
+    }
+
+    // Control replies (0x0013) go to controlReplies; everything else to receivedData as before.
+    private fun routeNotification(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+        if (characteristic.uuid == CONTROL_REPLY_UUID) {
+            scope.launch { _controlReplies.emit(value) }
+        } else {
             scope.launch { _receivedData.emit(value) }
         }
     }
@@ -213,6 +239,7 @@ class BleManager private constructor(private val context: Context) {
         bluetoothGatt?.disconnect()
         bluetoothGatt?.close()
         bluetoothGatt = null
+        _hasControlChannel.value = false
         _connectionState.value = BluetoothProfile.STATE_DISCONNECTED
     }
 
@@ -262,6 +289,30 @@ class BleManager private constructor(private val context: Context) {
         } else {
             Log.e("BleManager", "CCCD Descriptor (2902) not found!")
         }
+
+        enableControlReplyNotifications(gatt, service)
+    }
+
+    // Second CCCD write, for the control Reply characteristic. Old firmware has no 0x0013: log and carry on.
+    private fun enableControlReplyNotifications(gatt: BluetoothGatt, service: BluetoothGattService) {
+        val replyChar = service.getCharacteristic(CONTROL_REPLY_UUID)
+        if (replyChar == null) {
+            Log.i("BleManager", "No control Reply characteristic (older firmware); board commands disabled.")
+            return
+        }
+        gatt.setCharacteristicNotification(replyChar, true)
+        val descriptor = replyChar.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+        if (descriptor == null) {
+            Log.e("BleManager", "Reply characteristic has no CCCD (2902); board commands disabled.")
+            return
+        }
+        enqueueOperation {
+            descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            val success = gatt.writeDescriptor(descriptor)
+            Log.d("BleManager", "Reply CCCD write initiated: $success")
+            success
+        }
+        // _hasControlChannel goes true in onDescriptorWrite once this write succeeds.
     }
 
     fun sendData(data: ByteArray) {
@@ -329,6 +380,21 @@ class BleManager private constructor(private val context: Context) {
         }
     }
 
+    /**
+     * Sends one control-channel command to the Command characteristic (0x0012). Returns false if
+     * not connected or the board has no 0x0012 (then nothing is sent). Used by BenchController.
+     */
+    fun sendCommand(command: ByteArray): Boolean {
+        val gatt = bluetoothGatt ?: return false
+        val rxCharUuid = UUID.fromString(UART_RX_CHAR_UUID)
+        if (gatt.services.none { it.getCharacteristic(rxCharUuid) != null }) {
+            Log.e("BleManager", "Command characteristic ($rxCharUuid) not found; command not sent.")
+            return false
+        }
+        sendData(command) // finds 0x0012 first, same GATT queue and write type as before
+        return true
+    }
+
     companion object {
         private const val MIN_RSSI_FOR_DISCOVERY = -60 // Minimum signal strength in dBm to consider a device "nearby"
 
@@ -344,5 +410,7 @@ class BleManager private constructor(private val context: Context) {
         const val UART_SERVICE_UUID = "00000010-5f88-1eb5-3d4a-427c9f2bd15a"
         const val UART_TX_CHAR_UUID = "00000011-5f88-1eb5-3d4a-427c9f2bd15a"
         const val UART_RX_CHAR_UUID = "00000012-5f88-1eb5-3d4a-427c9f2bd15a"
+        const val CONTROL_REPLY_CHAR_UUID = "00000013-5f88-1eb5-3d4a-427c9f2bd15a"
+        private val CONTROL_REPLY_UUID: UUID = UUID.fromString(CONTROL_REPLY_CHAR_UUID)
     }
 }
