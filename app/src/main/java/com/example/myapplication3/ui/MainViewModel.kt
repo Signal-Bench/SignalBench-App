@@ -326,7 +326,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Bare TLV stream (mock mode / older firmware): accumulate to handle fragmentation
+        if (fromBoard) {
+            // Live board data must parse as StatusPacket or SbFrame; drop unrecognized packets.
+            return
+        }
+
+        // Bare TLV stream (mock mode): accumulate to handle fragmentation
         bleAccumulator += data
         val (packets, remainder) = TlvDecoder.decodeWithRemainder(bleAccumulator)
         bleAccumulator = remainder
@@ -624,17 +629,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectProtocol(protocolName: String) {
-        val code = when (protocolName) {
-            "I2C" -> TlvDecoder.TYPE_I2C
-            "SPI" -> TlvDecoder.TYPE_SPI
-            "Digital IO" -> TlvDecoder.TYPE_DIGITAL_IO
-            "CAN" -> TlvDecoder.TYPE_CAN
-            "UART" -> TlvDecoder.TYPE_UART
+        val mode = when (protocolName) {
+            "I2C" -> 0x00
+            "SPI" -> 0x01
+            "Digital IO" -> 0x02
+            "CAN" -> 0x03
+            "UART" -> 0x04
             else -> null
         }
-        if (code != null) {
-            Log.d("MainViewModel", "Sending protocol identifier to ESP32: 0x${code.toString(16)}")
-            bleManager.sendData(byteArrayOf(code.toByte()))
+        if (mode != null) {
+            setBoardMode(mode)
         } else {
             Log.e("MainViewModel", "Unknown protocol name: $protocolName")
         }
