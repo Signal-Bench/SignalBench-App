@@ -341,7 +341,7 @@ fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: Transla
 
             when (data) {
                 is ProtocolData.I2C -> {
-                    TableCell("0x%02X".format(data.address), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
+                    TableCell(if (data.address < 0) "--" else "0x%02X".format(data.address), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
                     TableCell(data.operation, weight = 1f, color = if (data.operation == "Write") Color(0xFFFFA000) else Color(0xFF00ACC1))
                     TableCell(if (data.ack) "ACK" else "NACK", weight = 1f, color = if (data.ack) Color(0xFF43A047) else Color(0xFFE53935))
                     TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)

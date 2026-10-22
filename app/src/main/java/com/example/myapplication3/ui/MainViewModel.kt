@@ -234,8 +234,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .launchIn(viewModelScope)
 
         // Control channel: read capabilities as soon as a board with the Reply characteristic connects.
+        // The board drops back to "no protocol" (FF) on every connection, so re-send the last
+        // protocol it accepted; commands are serialized, so this runs after GET_INFO.
         bleManager.hasControlChannel
-            .onEach { available -> if (available) refreshBoardInfo() }
+            .onEach { available ->
+                if (available) {
+                    refreshBoardInfo()
+                    lastBoardMode?.let { setBoardMode(it) }
+                }
+            }
             .launchIn(viewModelScope)
 
         // Forget the previous board's status on disconnect.
@@ -297,9 +304,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         
         checkTriggerAndRecord("Raw Data", rawEntry)
 
-        // Current firmware: [battery %][FPGA errors][MCU errors] 01 01 <transport> + TLVs, one packet
+        // Current firmware: [battery %][FPGA errors][MCU errors][protocol][length] + payload, one packet
         // per notification. Decoded strictly; anything that doesn't fit falls through to the older
-        // SB-frame and bare-TLV paths below, unchanged.
+        // SB-frame path below, and other board data is dropped (bare TLVs are mock traffic only).
         val statusPacket = if (fromBoard) StatusPacketDecoder.decode(data) else null
         if (statusPacket != null) {
             _batteryPercent.value = statusPacket.batteryPercent
@@ -423,7 +430,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val time = dateFormat.format(Date(data.timestamp))
             content.append("$time,$protocol,")
             when(data) {
-                is ProtocolData.I2C -> content.append("\"Addr=0x%02X, Op=${data.operation}, Data=${data.data.toHexString()}\"".format(data.address))
+                is ProtocolData.I2C -> content.append("\"Addr=${if (data.address < 0) "--" else "0x%02X".format(data.address)}, Op=${data.operation}, Data=${data.data.toHexString()}\"")
                 is ProtocolData.SPI -> content.append("\"MOSI=${data.mosi.toHexString()}, MISO=${data.miso.toHexString()}\"")
                 is ProtocolData.UART -> content.append("\"Dir=${data.direction}, Data=${data.data.toHexString()}\"")
                 is ProtocolData.Raw -> content.append("\"${data.data.toHexString()}\"")
@@ -688,13 +695,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         postCommandMessage(benchController.setBaud(channel, baud).message)
     }
 
+    // Last SET_MODE the board accepted; re-sent after a reconnect. Kept across disconnects.
+    private var lastBoardMode: Int? = null
+
     /**
      * 0 I2C, 1 SPI, 2 DIO, 3 CAN, 4 UART, or BenchControlProtocol.TRANSPORT_ALL to show everything
-     * again (sniffer build only; the raw build answers BAD_ARGUMENT to ALL). Opt-in: not called by
-     * the existing picker.
+     * again (sniffer build only; the raw build answers BAD_ARGUMENT to ALL). Called by the
+     * dashboard protocol picker through [selectProtocol].
      */
     fun setBoardMode(transport: Int) = viewModelScope.launch {
-        postCommandMessage(benchController.setMode(transport).message)
+        val result = benchController.setMode(transport)
+        if (result is CommandResult.Ok) lastBoardMode = transport
+        postCommandMessage(result.message)
     }
 
     fun setStreamEnabled(enabled: Boolean) = viewModelScope.launch {

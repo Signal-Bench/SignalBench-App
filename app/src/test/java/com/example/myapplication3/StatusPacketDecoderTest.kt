@@ -88,15 +88,56 @@ class StatusPacketDecoderTest {
     }
 
     @Test
-    fun `toSbFrame passes SPI payload through as a single Tlv, rejects invalid packets`() {
-        val f = StatusPacketDecoder.toSbFrame(hex(specSpi))!!
+    fun `toSbFrame gives SPI raw bytes as one SPI item, rejects invalid packets`() {
+        val f = StatusPacketDecoder.toSbFrame(hex(specSpi), now = 1000L)!!
         assertEquals(SbFrameDecoder.TRANSPORT_SPI, f.transport)
-        assertTrue(f.items.isEmpty())
-        
-        assertEquals(1, f.otherTlvs.size)
-        assertEquals(0x22, f.otherTlvs[0].type) // TYPE_SPI mapped to 0x22
-        assertArrayEquals(hex("20 01 00 21 00"), f.otherTlvs[0].value)
-        
+        assertTrue(f.otherTlvs.isEmpty())
+        val s = f.items.single() as ProtocolData.SPI
+        assertArrayEquals(hex("20 01 00 21 00"), s.mosi)  // raw bytes, not parsed as cs/length
+        assertEquals(0, s.miso.size)
+
         assertNull(StatusPacketDecoder.toSbFrame(hex("65 00 00 04 00")))
+    }
+
+    @Test
+    fun `no-protocol FF heartbeat decodes for status but yields no frame`() {
+        // Real heartbeat from board 2 (Pi capture 2026-10-22): 98%, no FPGA errors, FF FF 00.
+        val p = StatusPacketDecoder.decode(hex("62 00 FF FF 00"))!!
+        assertEquals(98, p.batteryPercent)
+        assertEquals(StatusPacketDecoder.TRANSPORT_NONE, p.transport)
+        assertEquals(listOf("No protocol selected"), p.mcuErrors)
+        assertNull(StatusPacketDecoder.toSbFrame(hex("62 00 FF FF 00")))
+    }
+
+    @Test
+    fun `FF packet with opaque payload keeps status, payload is not interpreted`() {
+        // Before SET_MODE the sniffer build still sends CAN groups, labelled FF.
+        val bytes = hex("5F 10 FF FF 06 40 04 06 02 00 00")
+        val p = StatusPacketDecoder.decode(bytes)!!
+        assertEquals(95, p.batteryPercent)
+        assertEquals(listOf("FPGA dropped samples/records"), p.fpgaErrors)
+        assertArrayEquals(hex("40 04 06 02 00 00"), p.payload)
+        assertNull(StatusPacketDecoder.toSbFrame(bytes))
+        assertNull(StatusPacketDecoder.decode(hex("5F 00 00 FE 00")))  // other unknown codes still rejected
+    }
+
+    @Test
+    fun `DIO values are one sample per byte, PROBE2 on bit 1`() {
+        val f = StatusPacketDecoder.toSbFrame(hex("62 00 00 02 03  02 00 02"), now = 5L)!!
+        assertEquals(SbFrameDecoder.TRANSPORT_DIO, f.transport)
+        val d = f.items.map { it as ProtocolData.DigitalIO }
+        assertEquals(listOf(2, 2, 2), d.map { it.pin })
+        assertEquals(listOf(true, false, true), d.map { it.state })
+        // A single-sample packet (what board 2 sends every 100 ms) is not "Unknown" any more.
+        assertEquals(1, StatusPacketDecoder.toSbFrame(hex("62 00 00 02 01 00"))!!.items.size)
+        assertTrue(StatusPacketDecoder.toSbFrame(hex("62 00 00 02 00"))!!.items.isEmpty())
+    }
+
+    @Test
+    fun `I2C values are data only, address unknown`() {
+        val f = StatusPacketDecoder.toSbFrame(hex("39 00 00 00 03 A1 B2 C3"))!!
+        val i = f.items.single() as ProtocolData.I2C
+        assertEquals(-1, i.address)
+        assertArrayEquals(hex("A1 B2 C3"), i.data)
     }
 }
