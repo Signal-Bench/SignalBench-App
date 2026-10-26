@@ -1,6 +1,7 @@
 package com.example.myapplication3.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,6 +13,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.BatteryFull
+import androidx.compose.material.icons.automirrored.filled.BatteryUnknown
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -55,6 +58,8 @@ data class ProtocolCard(
 fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val exportPath by viewModel.exportPath.collectAsStateWithLifecycle()
+    val batteryPercent by viewModel.batteryPercent.collectAsStateWithLifecycle()
+    
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var filesList by remember { mutableStateOf(emptyList<FileInfo>()) }
@@ -67,11 +72,11 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     }
 
     val protocols = listOf(
-        ProtocolCard("I2C", "Inter-Integrated Circuit. A synchronous, multi-master, multi-slave, packet switched, single-ended, serial communication bus.", Icons.Default.SettingsInputComponent, Screen.I2C.route, MaterialTheme.colorScheme.primary),
+        ProtocolCard("I2C", "Inter-Integrated Circuit. A synchronous, multi-master, multi-slave, packet switched, single-ended, serial communication bus.", Icons.Default.SettingsInputComponent, Screen.I2C.route, Color(0xFF7BA4C6)),
         ProtocolCard("SPI", "Serial Peripheral Interface. A synchronous serial communication interface specification used for short-distance communication, primarily in embedded systems.", Icons.Default.Memory, Screen.SPI.route, MaterialTheme.colorScheme.secondary),
         ProtocolCard("Digital IO", "Digital Input/Output. Monitor general purpose high and low digital signal levels.", Icons.Default.ToggleOn, Screen.DigitalIO.route, MaterialTheme.colorScheme.tertiary),
         ProtocolCard("CAN", "Controller Area Network. A robust vehicle bus standard designed to allow microcontrollers and devices to communicate with each other's applications.", Icons.Default.DirectionsCar, Screen.CAN.route, MaterialTheme.colorScheme.error),
-        ProtocolCard("UART", "Universal Asynchronous Receiver-Transmitter. A hardware device for asynchronous serial communication in which the data format and transmission speeds are configurable.", Icons.Default.Terminal, Screen.UART.route, MaterialTheme.colorScheme.primary),
+        ProtocolCard("UART", "Universal Asynchronous Receiver-Transmitter. A hardware device for asynchronous serial communication in which the data format and transmission speeds are configurable.", Icons.Default.Terminal, Screen.UART.route, Color(0xFF89B38D)),
         ProtocolCard("Raw Data", "Direct hex dump of incoming bytes from the connected SignalBench hardware.", Icons.Default.DataObject, Screen.RawData.route, MaterialTheme.colorScheme.outline)
     )
 
@@ -101,8 +106,8 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                 }
                 FloatingActionButton(
                     onClick = { onNavigate(Screen.Settings.route) },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                 ) {
                     Icon(Icons.Default.Settings, contentDescription = "Settings")
                 }
@@ -241,8 +246,27 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                 ) {
                     val actualCurrentPage = pagerState.currentPage % protocols.size
                     repeat(protocols.size) { iteration ->
-                        val color = if (actualCurrentPage == iteration) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                        val width = if (actualCurrentPage == iteration) 24.dp else 8.dp
+                        val isSelected = actualCurrentPage == iteration
+                        val defaultColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
+                        val color by if (animationsEnabled) {
+                            animateColorAsState(
+                                targetValue = if (isSelected) protocols[iteration].color else defaultColor,
+                                animationSpec = tween(durationMillis = 300),
+                                label = "dotColor"
+                            )
+                        } else {
+                            remember(isSelected) { mutableStateOf(if (isSelected) protocols[iteration].color else defaultColor) }
+                        }
+                        
+                        val width by if (animationsEnabled) {
+                            animateDpAsState(
+                                targetValue = if (isSelected) 24.dp else 8.dp,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
+                                label = "dotWidth"
+                            )
+                        } else {
+                            remember(isSelected) { mutableStateOf(if (isSelected) 24.dp else 8.dp) }
+                        }
                         
                         Box(
                             modifier = Modifier
@@ -250,6 +274,45 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                                 .clip(CircleShape)
                                 .background(color)
                                 .size(width = width, height = 8.dp)
+                        )
+                    }
+                }
+                
+                // Battery Indicator
+                Row(
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(top = 16.dp, end = 16.dp)
+                        .align(Alignment.TopEnd),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val actualCurrentPage = pagerState.currentPage % protocols.size
+                    val color = protocols[actualCurrentPage].color
+                    
+                    if (batteryPercent == null) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.BatteryUnknown,
+                            contentDescription = "Battery Unknown",
+                            tint = color
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "--%",
+                            color = color,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.BatteryFull,
+                            contentDescription = "Battery $batteryPercent%",
+                            tint = color
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "$batteryPercent%",
+                            color = color,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -311,7 +374,7 @@ fun ProtocolPage(
         label = "dragOffset"
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(
@@ -349,65 +412,89 @@ fun ProtocolPage(
                 )
             }
     ) {
+        val isCompactHeight = maxHeight < 500.dp
+        
+        val iconSize = if (isCompactHeight) 72.dp else 120.dp
+        val nameStyle = if (isCompactHeight) MaterialTheme.typography.displaySmall else MaterialTheme.typography.displayLarge
+        val topSpacer = if (isCompactHeight) 12.dp else 32.dp
+        val midSpacer = if (isCompactHeight) 12.dp else 24.dp
+        val bottomIndicatorPadding = if (isCompactHeight) 16.dp else 48.dp
+        val contentPadding = if (isCompactHeight) 16.dp else 32.dp
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(32.dp),
+                .padding(contentPadding)
+                .padding(bottom = if (isCompactHeight) 48.dp else 0.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
         ) {
+            Spacer(modifier = Modifier.weight(1f))
+            
             Icon(
                 imageVector = protocol.icon,
                 contentDescription = null,
-                modifier = Modifier.size(120.dp),
+                modifier = Modifier.size(iconSize),
                 tint = protocol.color
             )
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(topSpacer))
             Text(
                 text = protocol.name,
-                style = MaterialTheme.typography.displayLarge,
+                style = nameStyle,
                 fontWeight = FontWeight.Bold,
                 color = protocol.color
             )
-            Spacer(modifier = Modifier.height(24.dp))
-            Text(
-                text = protocol.description,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
+            
+            Spacer(modifier = Modifier.height(midSpacer))
+            
+            Box(
+                modifier = Modifier.height(if (isCompactHeight) 80.dp else 120.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                Text(
+                    text = protocol.description,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            
+            Spacer(modifier = Modifier.weight(1f))
         }
 
         // Swipe up indicator
-        Column(
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 48.dp)
-                .clickable { 
-                    if (!isNavigating) {
-                        isNavigating = true
-                        onNavigate(protocol.route) 
-                    }
-                } // fallback tap
-                .graphicsLayer { 
-                    translationY = if (dragOffset < 0) animatedDragOffset else idleOffsetY 
-                },
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(bottom = bottomIndicatorPadding)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.KeyboardDoubleArrowUp,
-                contentDescription = "Swipe up to open",
-                tint = protocol.color,
-                modifier = Modifier.size(36.dp)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "SWIPE UP TO START",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = protocol.color,
-                letterSpacing = 2.sp
-            )
+            Column(
+                modifier = Modifier
+                    .clickable { 
+                        if (!isNavigating) {
+                            isNavigating = true
+                            onNavigate(protocol.route) 
+                        }
+                    } // fallback tap
+                    .graphicsLayer { 
+                        translationY = if (dragOffset < 0) animatedDragOffset else idleOffsetY 
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardDoubleArrowUp,
+                    contentDescription = "Swipe up to open",
+                    tint = protocol.color,
+                    modifier = Modifier.size(36.dp)
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "SWIPE UP TO START",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = protocol.color,
+                    letterSpacing = 2.sp
+                )
+            }
         }
     }
 }

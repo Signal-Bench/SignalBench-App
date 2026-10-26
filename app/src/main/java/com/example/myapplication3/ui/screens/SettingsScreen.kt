@@ -10,14 +10,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -27,7 +28,7 @@ import com.example.myapplication3.ui.MainViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
+fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit, onNavigateToHelp: () -> Unit) {
     val currentTheme by viewModel.themeState.collectAsStateWithLifecycle()
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val isDevModeUnlocked by viewModel.isDevModeUnlocked.collectAsStateWithLifecycle()
@@ -279,10 +280,14 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit) {
 
             // Help & Troubleshooting
             SettingsSection(title = "Help & Troubleshooting", icon = Icons.AutoMirrored.Filled.HelpOutline) {
-                HelpItem(q = "How do I connect to my SignalBench?", a = "Ensure your SignalBench is powered on and not connected to any other bluetooth devices. Use the Connect screen to find and select your device.")
-                HelpItem(q = "How does auto-recording work?", a = "Set a Hex Pattern in the Protocol Settings (gear icon). The app will automatically record 1KB of data once that pattern is detected.")
-                HelpItem(q = "Where are my logs saved?", a = "By default, logs are in the app's internal storage. You can change this to any folder on your device in the Logging & Export settings above.")
-                
+                ListItem(
+                    headlineContent = { Text("View Help & FAQs") },
+                    supportingContent = { Text("Find answers to common questions and issues.") },
+                    modifier = Modifier.clickable { onNavigateToHelp() },
+                    trailingContent = {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Open Help")
+                    }
+                )
             }
         }
     }
@@ -315,15 +320,6 @@ fun SettingsSection(title: String, icon: androidx.compose.ui.graphics.vector.Ima
                 content()
             }
         }
-    }
-}
-
-@Composable
-fun HelpItem(q: String, a: String) {
-    Column {
-        Text(text = q, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-        Text(text = a, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 

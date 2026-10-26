@@ -25,6 +25,7 @@ import com.example.myapplication3.ui.components.SignalData
 import com.example.myapplication3.ui.navigation.Screen
 import com.example.myapplication3.ui.screens.BleScannerScreen
 import com.example.myapplication3.ui.screens.DashboardScreen
+import com.example.myapplication3.ui.screens.HelpScreen
 import com.example.myapplication3.ui.screens.ProtocolConsoleScreen
 import com.example.myapplication3.ui.screens.SettingsScreen
 import com.example.myapplication3.ui.screens.SplashScreen
@@ -130,7 +131,14 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             )
         }
         composable(Screen.Settings.route) {
-            SettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+            SettingsScreen(
+                viewModel = viewModel, 
+                onBack = { navController.popBackStack() },
+                onNavigateToHelp = { navController.navigate(Screen.Help.route) }
+            )
+        }
+        composable(Screen.Help.route) {
+            HelpScreen(onBack = { navController.popBackStack() })
         }
         composable(Screen.I2C.route) {
             val traffic by viewModel.i2cTraffic.collectAsStateWithLifecycle()
@@ -139,6 +147,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             
             ProtocolConsoleScreen(
                 title = "I2C",
+                protocolColor = Color(0xFF7BA4C6), // Blue with a bit more white
                 viewModel = viewModel,
                 traffic = traffic,
                 logicSignals = listOf(
@@ -156,6 +165,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
 
             ProtocolConsoleScreen(
                 title = "SPI",
+                protocolColor = MaterialTheme.colorScheme.secondary,
                 viewModel = viewModel,
                 traffic = traffic,
                 logicSignals = listOf(
@@ -176,6 +186,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
 
             ProtocolConsoleScreen(
                 title = "Digital IO",
+                protocolColor = MaterialTheme.colorScheme.tertiary,
                 viewModel = viewModel,
                 traffic = traffic,
                 logicSignals = signals,
@@ -186,6 +197,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             val traffic by viewModel.canTraffic.collectAsStateWithLifecycle()
             ProtocolConsoleScreen(
                 title = "CAN",
+                protocolColor = MaterialTheme.colorScheme.error,
                 viewModel = viewModel,
                 traffic = traffic,
                 onBack = { navController.popBackStack() }
@@ -195,6 +207,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             val traffic by viewModel.uartTraffic.collectAsStateWithLifecycle()
             ProtocolConsoleScreen(
                 title = "UART",
+                protocolColor = Color(0xFF89B38D), // Green with a bit more white
                 viewModel = viewModel,
                 traffic = traffic,
                 onBack = { navController.popBackStack() }
@@ -204,6 +217,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             val traffic by viewModel.rawTraffic.collectAsStateWithLifecycle()
             ProtocolConsoleScreen(
                 title = "Raw Data",
+                protocolColor = MaterialTheme.colorScheme.outline,
                 viewModel = viewModel,
                 traffic = traffic,
                 onBack = { navController.popBackStack() }

@@ -1,5 +1,9 @@
 package com.example.myapplication3.ui.screens
 
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -16,6 +20,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.BatteryUnknown
+import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Settings
@@ -49,6 +55,7 @@ import java.util.*
 @Composable
 fun ProtocolConsoleScreen(
     title: String,
+    protocolColor: Color,
     viewModel: MainViewModel,
     traffic: List<ProtocolData>,
     logicSignals: List<SignalData> = emptyList(),
@@ -66,12 +73,16 @@ fun ProtocolConsoleScreen(
     val translationMode by viewModel.getTranslationMode(title).collectAsState(TranslationMode.NORMAL)
     val triggerPattern by viewModel.getTriggerPattern(title).collectAsState("")
     
+    val batteryPercent by viewModel.batteryPercent.collectAsStateWithLifecycle()
+
     var showSettings by remember { mutableStateOf(false) }
     var isGraphMaximized by remember { mutableStateOf(false) }
 
     var isPaused by remember { mutableStateOf(false) }
     var pausedTraffic by remember { mutableStateOf<List<ProtocolData>?>(null) }
     var pausedLogicSignals by remember { mutableStateOf<List<SignalData>?>(null) }
+    
+    var isFabExpanded by remember { mutableStateOf(false) }
 
     val displayTraffic = if (isPaused) pausedTraffic ?: traffic else traffic
     val displayLogicSignals = if (isPaused) pausedLogicSignals ?: logicSignals else logicSignals
@@ -99,66 +110,145 @@ fun ProtocolConsoleScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        if (isPaused) {
-                            isPaused = false
-                            pausedTraffic = null
-                            pausedLogicSignals = null
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 16.dp)
+                    ) {
+                        if (batteryPercent == null) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.BatteryUnknown,
+                                contentDescription = "Battery Unknown",
+                                tint = protocolColor
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "--%",
+                                color = protocolColor,
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         } else {
-                            isPaused = true
-                            pausedTraffic = traffic
-                            pausedLogicSignals = logicSignals
+                            Icon(
+                                imageVector = Icons.Default.BatteryFull,
+                                contentDescription = "Battery $batteryPercent%",
+                                tint = protocolColor
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "$batteryPercent%",
+                                color = protocolColor,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
-                    }) {
-                        Icon(
-                            imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = if (isPaused) "Resume" else "Pause"
-                        )
-                    }
-                    IconButton(onClick = { viewModel.toggleRecording(title, !isRecording) }) {
-                        val tint = if (animationsEnabled) {
-                            animateColorAsState(if (isRecording) Color.Red else MaterialTheme.colorScheme.onSurface, label = "recordColor").value
-                        } else {
-                            if (isRecording) Color.Red else MaterialTheme.colorScheme.onSurface
-                        }
-                        
-                        val scale = if (animationsEnabled) {
-                            animateFloatAsState(
-                                targetValue = if (isRecording) 1.2f else 1.0f,
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-                                label = "recordScale"
-                            ).value
-                        } else {
-                            if (isRecording) 1.2f else 1.0f
-                        }
-                        Icon(
-                            imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                            contentDescription = "Record",
-                            tint = tint,
-                            modifier = Modifier.scale(scale)
-                        )
-                    }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Protocol Settings")
-                    }
-                    IconButton(onClick = { viewModel.clearTraffic(title) }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Clear")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    titleContentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    containerColor = protocolColor.copy(alpha = 0.15f),
+                    titleContentColor = protocolColor,
+                    navigationIconContentColor = protocolColor,
+                    actionIconContentColor = protocolColor
                 )
             )
+        },
+        floatingActionButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                AnimatedVisibility(
+                    visible = isFabExpanded,
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.padding(bottom = 16.dp)
+                    ) {
+                        SmallFloatingActionButton(
+                            onClick = {
+                                isFabExpanded = false
+                                viewModel.clearTraffic(title)
+                            },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Clear")
+                        }
+                        
+                        SmallFloatingActionButton(
+                            onClick = {
+                                isFabExpanded = false
+                                showSettings = true
+                            },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            Icon(Icons.Default.Settings, contentDescription = "Protocol Settings")
+                        }
+
+                        SmallFloatingActionButton(
+                            onClick = {
+                                isFabExpanded = false
+                                if (isPaused) {
+                                    isPaused = false
+                                    pausedTraffic = null
+                                    pausedLogicSignals = null
+                                } else {
+                                    isPaused = true
+                                    pausedTraffic = traffic
+                                    pausedLogicSignals = logicSignals
+                                }
+                            },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            Icon(
+                                imageVector = if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isPaused) "Resume" else "Pause"
+                            )
+                        }
+
+                        SmallFloatingActionButton(
+                            onClick = {
+                                isFabExpanded = false
+                                viewModel.toggleRecording(title, !isRecording)
+                            },
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            val tint = if (animationsEnabled) {
+                                animateColorAsState(if (isRecording) Color.Red else MaterialTheme.colorScheme.onSecondaryContainer, label = "recordColor").value
+                            } else {
+                                if (isRecording) Color.Red else MaterialTheme.colorScheme.onSecondaryContainer
+                            }
+                            Icon(
+                                imageVector = if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                                contentDescription = "Record",
+                                tint = tint
+                            )
+                        }
+                    }
+                }
+
+                FloatingActionButton(
+                    onClick = { isFabExpanded = !isFabExpanded },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ) {
+                    Icon(
+                        imageVector = if (isFabExpanded) Icons.Default.Close else Icons.Default.Menu,
+                        contentDescription = "Menu"
+                    )
+                }
+            }
         }
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            // Real-time Logic Graph Section
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .background(MaterialTheme.colorScheme.background)
+            ) {
+                // Real-time Logic Graph Section
             if (displayLogicSignals.isNotEmpty()) {
                 val graphModifier = if (isGraphMaximized) {
                     Modifier.fillMaxSize()
@@ -209,7 +299,8 @@ fun ProtocolConsoleScreen(
                         }
                     }
                 }
-            }
+            } // closes AnimatedVisibility
+            } // closes Column
         }
     }
 

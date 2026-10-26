@@ -11,4 +11,5 @@ sealed class Screen(val route: String) {
     object UART : Screen("uart")
     object RawData : Screen("raw_data")
     object Settings : Screen("settings")
+    object Help : Screen("help")
 }
