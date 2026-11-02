@@ -169,4 +169,22 @@ class BenchControllerTest {
         board.replies.emit(ok(board.sent[1], "0A 2C 0F B0 FF 00 00 00 00 00 00"))
         assertEquals(10, (second.await() as CommandResult.Ok).value.batteryPercent)
     }
+
+    @Test
+    fun `SET_SPI_CFG sends the cfg bits and accepts an empty OK`() = runTest {
+        val board = FakeBoard { listOf(ok(it)) }
+        val c = BenchController(board::send, board.replies)
+        assertTrue(c.setSpiCfg(cpol = true, cpha = false, lsbFirst = true) is CommandResult.Ok)
+        assertTrue(c.setSpiCfg(cpol = false, cpha = true, lsbFirst = false) is CommandResult.Ok)
+        assertArrayEquals(hex("08 01 06"), board.sent[0])   // CPOL | LSB_FIRST
+        assertArrayEquals(hex("08 02 01"), board.sent[1])   // CPHA
+    }
+
+    @Test
+    fun `SET_SPI_CFG refused by old firmware is NOT_SUPPORTED`() = runTest {
+        val board = FakeBoard { cmd -> listOf(byteArrayOf((cmd[0].toInt() or 0x80).toByte(), cmd[1], 0x04)) }
+        val c = BenchController(board::send, board.replies)
+        val r = c.setSpiCfg(cpol = false, cpha = false, lsbFirst = false)
+        assertEquals(Status.NOT_SUPPORTED, (r as CommandResult.Refused).status)
+    }
 }

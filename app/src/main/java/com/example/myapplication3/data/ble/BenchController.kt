@@ -86,6 +86,22 @@ class BenchController(
             if (data.isEmpty()) CommandResult.Ok(Unit, "UART $channel set to $baud baud") else null
         }
 
+    /**
+     * SPI sniffer clock mode and bit order (protocol v3, contract section 5). Boards without
+     * DeviceInfo.canSetSpiCfg (capability 0x40) answer NOT_SUPPORTED.
+     */
+    suspend fun setSpiCfg(cpol: Boolean, cpha: Boolean, lsbFirst: Boolean): CommandResult<Unit> {
+        val cfg = (if (cpha) BenchControlProtocol.SPI_CFG_CPHA else 0) or
+            (if (cpol) BenchControlProtocol.SPI_CFG_CPOL else 0) or
+            (if (lsbFirst) BenchControlProtocol.SPI_CFG_LSB_FIRST else 0)
+        return request(BenchControlProtocol.OP_SET_SPI_CFG, { BenchControlProtocol.encodeSetSpiCfg(it, cfg) }) { data ->
+            if (data.isEmpty()) {
+                CommandResult.Ok(Unit, "SPI set to mode ${(if (cpol) 2 else 0) or (if (cpha) 1 else 0)}, " +
+                    if (lsbFirst) "LSB first" else "MSB first")
+            } else null
+        }
+    }
+
     suspend fun getBaud(channel: Int): CommandResult<Long> =
         request(BenchControlProtocol.OP_GET_BAUD, { BenchControlProtocol.encodeGetBaud(it, channel) }) { data ->
             BenchControlProtocol.decodeBaud(data)?.let { CommandResult.Ok(it, "UART $channel is $it baud") }
