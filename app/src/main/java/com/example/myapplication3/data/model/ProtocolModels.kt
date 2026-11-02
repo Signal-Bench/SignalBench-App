@@ -89,10 +89,19 @@ sealed class ProtocolData {
         val breakDetected: Boolean = false,
         val dropped: Boolean = false,
         val fpgaTimestampUs: Long? = null, // µs of the first byte in the run, wraps at 2^32
-        val parityError: Boolean = false   // V5: TLV 53 bit 3
+        val parityError: Boolean = false,  // V5: TLV 53 bit 3
+        /** TLV 55: byte k/8, bit k%8 is data bit 8 of byte k. Empty when the run is 8-bit. */
+        val ninthBits: List<Int> = emptyList()
     ) : ProtocolData() {
         /** 0 RX, 1 TX (V5 channel TLV); -1 when unknown. */
         val line: Int get() = channel
+
+        /** Data bit 8 of byte [index], from TLV 55. False when the mask doesn't cover it. */
+        fun ninthBit(index: Int): Boolean {
+            if (index < 0) return false
+            val byte = ninthBits.getOrNull(index / 8) ?: return false
+            return (byte shr (index % 8)) and 1 == 1
+        }
     }
 
     /** Battery status from the board's fuel gauge (SB transport 0x10, TLV 0xB0), every ~5 s. */

@@ -235,7 +235,10 @@ class AdvCanUartDioTest {
         assertEquals(listOf(0L, 5_000L, 12_345_678L, 4_294_967_295L), r.map { it.tsUs })
     }
 
-    @Test fun dioMaxGroupsPerPacket() { // 12 B per group (3 + 3 + 6) -> 19 groups in 228 B
+    // Payload max is 239 B (5-byte header, notification ≤ 244). A DIO group is 12 B
+    // (30=3, 31=3, 32=6), so floor(239/12) = 19 groups = 228 B. 234 counted the three
+    // values only (1+1+4=6, dropping tag+length). 312 is 26×12 and does not fit in 239.
+    @Test fun dioMaxGroupsPerPacket() {
         val payload = cat(*Array(19) { i -> dioGroup(if (i % 2 == 0) 0x80 else 0x00, if (i == 0) 0 else 0x80, i * 10L) })
         assertEquals(228, payload.size)
         assertEquals(19, recs(packet(70, 0, 0, P_DIO, payload)).size)

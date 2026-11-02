@@ -11,9 +11,10 @@ import com.example.myapplication3.v5.V5PacketDecoder
 /**
  * Debug-only simulated SignalBench board (the emulator has no BLE).
  *
- * Feeds the app the BLE data notifications of the selected protocol from replay vectors
- * (`v5-vectors/mcu/ (.txt files)`, bundled as debug assets), looping them, or from [SimPacketGenerator]
- * when there are no vectors for that protocol. Answers every command (ops 01–0E) plausibly:
+ * Feeds the app the BLE data notifications of the selected protocol from replay vectors.
+ * The debug build copies txt files from ~/Documents/capstone/v5-vectors/mcu into assets when that
+ * folder has files (see `syncV5Vectors` in the app module). Protocols with no vector file
+ * come from [SimPacketGenerator]. Answers every command (ops 01–0E) plausibly:
  * settings are stored, ARM goes armed → recording → done after a few seconds, DOWNLOAD replays the
  * "recording" (the first packets of the protocol's loop) and then goes idle.
  *
@@ -66,7 +67,12 @@ class SimulatedBoard(
 
         return when (op) {
             BenchControlProtocol.OP_GET_INFO -> if (need(0)) okBytes(byteArrayOf(
-                1, 1, 0x3F, (protocol?.code ?: 0xFF).toByte(), if (streamEnabled) 1 else 0, 2, 0x05, 0x00
+                BenchControlProtocol.PROTOCOL_VERSION.toByte(), 1,
+                (BenchControlProtocol.CAP_SET_MODE or BenchControlProtocol.CAP_STREAM_ENABLE or
+                    BenchControlProtocol.CAP_SET_BAUD or BenchControlProtocol.CAP_POWER_OFF or
+                    BenchControlProtocol.CAP_GET_STATUS or BenchControlProtocol.CAP_GET_BAUD or
+                    BenchControlProtocol.CAP_V5_CAPTURE).toByte(),
+                (protocol?.code ?: 0xFF).toByte(), if (streamEnabled) 1 else 0, 2, 0x05, 0x00
             )) else err(Status.BAD_LENGTH)
             BenchControlProtocol.OP_SET_MODE -> {
                 if (!need(1)) return err(Status.BAD_LENGTH)
@@ -147,7 +153,7 @@ class SimulatedBoard(
             BenchControlProtocol.OP_GET_CAPTURE_STATUS -> {
                 if (!need(0)) return err(Status.BAD_LENGTH)
                 advance(nowMs)
-                okBytes(le32Bytes(statusWord()) + le32Bytes(recBytes))
+                okBytes(le32Bytes(statusWord()) + le32Bytes(recBytes) + le32Bytes(0))
             }
             BenchControlProtocol.OP_DOWNLOAD -> {
                 if (!need(0)) return err(Status.BAD_LENGTH)

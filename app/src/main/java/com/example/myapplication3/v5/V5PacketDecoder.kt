@@ -12,11 +12,16 @@ import com.example.myapplication3.data.tlv.StatusPacketDecoder
  *
  *   CAN  (03)  40 ID LE32 (starts) · 41 DLC · 42 data · 43 status (2) · 44 timestamp µs LE32
  *   UART (04)  52 line 0 RX / 1 TX (starts) · 50 baud LE32 · 54 timestamp µs LE32 · 51 data ·
- *              53 status: bit0 framing, bit1 break, bit2 prior loss, bit3 parity error
- *   DIO  (02)  30 levels (starts) · 31 edge mask · 32 timestamp µs LE32
- *   I2C  (00)  20 address + R/W (starts; (addr<<1)|R/W, 1 = read) · 21 data · 22 ACK bits LE16
- *              (bit 8 address, bits 7:0 data bytes) · 23 status (FPGA flags byte) · 24 timestamp µs LE32
- *   SPI  (01)  60 MOSI (starts) · 61 MISO · 62 status (FPGA flags byte) · 63 timestamp µs LE32
+ *              [55 bit8 mask: bit k = data bit 8 of byte k, only when any is set] ·
+ *              [53 status]: bit0 framing, bit1 break, bit2 prior loss, bit3 parity error
+ *   DIO  (02)  30 levels (starts) · 31 edge mask · 32 timestamp µs LE32. 12 B/group.
+ *              A notification payload is at most 239 B, so 19 groups (228 B).
+ *   I2C  (00)  20 (addr<<1)|R/W (starts; bit 0 = read; this is the only R/W) · [21 data] ·
+ *              22 ACK LE16 (bit 8 = address ACK, bit k = data byte k, 1 = ACK) ·
+ *              23 status (bit6 rep. START, bit5 STOP, bit4 timeout, bit3 prior loss, bit2 CONT;
+ *              bit 7 is not R/W) · 24 timestamp µs LE32
+ *   SPI  (01)  60 MOSI (starts, length may be 0) · 61 MISO · 62 status
+ *              (bit7 CS ended, bit6 CONT, bit3 prior loss) · 63 timestamp µs LE32
  *   any        03 overflow: dropped-record count LE16, before the groups
  *
  * Unknown tags are skipped. A TLV that runs past the end makes the whole packet invalid (null):
@@ -46,13 +51,13 @@ object V5PacketDecoder {
     const val T_UART_LINE = 0x52
     const val T_UART_STATUS = 0x53
     const val T_UART_TS = 0x54
+    const val T_UART_BIT8 = 0x55
     const val T_SPI_MOSI = 0x60
     const val T_SPI_MISO = 0x61
     const val T_SPI_STATUS = 0x62
     const val T_SPI_TS = 0x63
 
-    // I2C status (FPGA I2C record flags byte)
-    const val I2C_F_READ = 0x80
+    // I2C status (TLV 23). R/W lives in TLV 20, not here (MCU strips FPGA bit 7).
     const val I2C_F_RSTART = 0x40
     const val I2C_F_STOP = 0x20
     const val I2C_F_TIMEOUT = 0x10
@@ -173,7 +178,7 @@ object V5PacketDecoder {
             when (t.type) {
                 T_CAN_ID -> if (v.size == 4) { flush(); id = u32le(v, 0); dlc = 0; data = ByteArray(0); s0 = 0x18; s1 = 0; ts = null }
                 T_CAN_DLC -> if (v.size == 1 && id != null) dlc = u8(v, 0).coerceAtMost(8)
-                T_CAN_DATA -> if (id != null) data = v
+                T_CAN_DATA -> if (id != null) data = if (v.size > 8) v.copyOf(8) else v
                 T_CAN_STATUS -> if (v.size == 2 && id != null) { s0 = u8(v, 0); s1 = u8(v, 1) }
                 T_CAN_TS -> if (v.size == 4 && id != null) ts = u32le(v, 0)
             }
@@ -189,6 +194,7 @@ object V5PacketDecoder {
         var data: ByteArray? = null
         var status = 0
         var ts: Long? = null
+        var bit8 = ByteArray(0)
         fun flush() {
             if (open) data?.let { d ->
                 out.add(
@@ -199,13 +205,14 @@ object V5PacketDecoder {
                         breakDetected = status and UART_S_BREAK != 0,
                         dropped = status and UART_S_LOSS != 0,
                         fpgaTimestampUs = ts,
-                        parityError = status and UART_S_PARITY != 0
+                        parityError = status and UART_S_PARITY != 0,
+                        ninthBits = bit8.map { it.toInt() and 0xFF }
                     )
                 )
             }
             open = false
         }
-        fun start(l: Int) { flush(); open = true; line = l; baud = topBaud; data = null; status = 0; ts = null }
+        fun start(l: Int) { flush(); open = true; line = l; baud = topBaud; data = null; status = 0; ts = null; bit8 = ByteArray(0) }
         for (t in tlvs) {
             val v = t.value
             when (t.type) {
@@ -217,6 +224,7 @@ object V5PacketDecoder {
                     data = v
                 }
                 T_UART_STATUS -> if (v.size == 1 && open) status = u8(v, 0)
+                T_UART_BIT8 -> if (open) bit8 = v
             }
         }
         flush()
@@ -248,11 +256,10 @@ object V5PacketDecoder {
         var data = ByteArray(0)
         var ack: Int? = null
         var flags = 0
-        var hasFlags = false
         var ts: Long? = null
         fun flush() {
             val a = addrByte ?: return
-            val read = if (hasFlags) flags and I2C_F_READ != 0 else rwFromAddr
+            val read = rwFromAddr // TLV 20 bit 0. TLV 23 does not carry R/W.
             out.add(
                 ProtocolData.I2C(
                     address = a, operation = if (read) "Read" else "Write", data = data,
@@ -269,7 +276,7 @@ object V5PacketDecoder {
         }
         fun start(addr: Int, rw: Boolean) {
             flush(); addrByte = addr; rwFromAddr = rw
-            data = ByteArray(0); ack = null; flags = 0; hasFlags = false; ts = null
+            data = ByteArray(0); ack = null; flags = 0; ts = null
         }
         for (t in tlvs) {
             val v = t.value
@@ -279,8 +286,9 @@ object V5PacketDecoder {
                     2 -> start(u8(v, 0) and 0x7F, u8(v, 1) and 1 == 1)
                 }
                 T_I2C_DATA -> if (addrByte != null) data = v
+                // Canonical: LE16, bit 8 = address ACK, bit k = data byte k. A 1-byte value is data ACKs only.
                 T_I2C_ACK -> if (addrByte != null) ack = when (v.size) { 2 -> u16le(v, 0) and 0x1FF; 1 -> u8(v, 0) or 0x100; else -> ack }
-                T_I2C_STATUS -> if (v.size == 1 && addrByte != null) { flags = u8(v, 0); hasFlags = true }
+                T_I2C_STATUS -> if (v.size == 1 && addrByte != null) flags = u8(v, 0)
                 T_I2C_TS -> if (v.size == 4 && addrByte != null) ts = u32le(v, 0)
             }
         }

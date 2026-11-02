@@ -1,6 +1,7 @@
 package com.example.myapplication3.adv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -60,11 +61,24 @@ class AdvVectorsTest {
     }
 
     @Test fun noProtocolFileIsOpaque() {
-        for ((ln, b) in dLines(file("no_protocol.txt"))) {
+        // Heartbeats before a protocol is selected are opaque (README: protocol FF, MCU FF).
+        // gen_v5_vectors.c also appends the first packet after SET_MODE UART; that line is
+        // protocol 04 and must decode, not stay opaque. Checked separately below.
+        val lines = dLines(file("no_protocol.txt"))
+        val hearts = lines.filter { (_, b) -> b.size >= 5 && (b[3].toInt() and 0xFF) == 0xFF }
+        assertTrue("no_protocol.txt has no FF heartbeat", hearts.isNotEmpty())
+        for ((ln, b) in hearts) {
             val h = nn(app.decodeHeader(b), "no_protocol.txt:$ln")
             assertTrue("no_protocol.txt:$ln", h.noProtocol)
             val r = app.decodeRecords(b)
             assertTrue(r == null || r.isEmpty())
+        }
+        val selected = lines.filter { (_, b) -> b.size >= 5 && (b[3].toInt() and 0xFF) != 0xFF }
+        assertTrue("generator appends a packet after SET_MODE", selected.isNotEmpty())
+        for ((ln, b) in selected) {
+            val h = nn(app.decodeHeader(b), "no_protocol.txt:$ln")
+            assertFalse("no_protocol.txt:$ln is a selected protocol", h.noProtocol)
+            assertTrue(nn(app.decodeRecords(b), "no_protocol.txt:$ln").isNotEmpty())
         }
     }
 

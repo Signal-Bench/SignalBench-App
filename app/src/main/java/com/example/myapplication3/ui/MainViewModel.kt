@@ -130,8 +130,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val scannedDevices: StateFlow<List<BleDevice>> = bleManager.scannedDevices
     val isScanning: StateFlow<Boolean> = bleManager.isScanning
 
-    // Debug-only simulated board (the emulator has no BLE). Replays v5-vectors/mcu/ from the debug
-    // assets, generated packets for protocols without vectors.
+    // Debug-only simulated board (the emulator has no BLE). syncV5Vectors copies
+    // ~/Documents/capstone/v5-vectors/mcu/*.txt into the debug assets when that folder has files.
+    // Protocols with no vector file use generated packets.
     val simulatorAvailable: Boolean = BuildConfig.DEBUG
     private val simLink = SimulatedBoardLink(viewModelScope, { SimulatedBoard(loadSimVectors()) })
     val isSimulated: StateFlow<Boolean> = simLink.connected

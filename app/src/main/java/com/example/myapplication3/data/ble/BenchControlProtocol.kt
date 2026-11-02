@@ -1,7 +1,9 @@
 package com.example.myapplication3.data.ble
 
 /**
- * Wire format of the SignalBench BLE control channel, protocol v1 (docs/BLE_CONTROL_PROTOCOL.md).
+ * Wire format of the SignalBench BLE control channel (docs/BLE_CONTROL_PROTOCOL.md).
+ * V5 (MCU byte-level decisions): protocol version byte 2, capability bit 0x40 = ops 08–0E.
+ * A version-1 info reply is still 8 bytes and still decodes.
  *
  * Command (phone writes to characteristic 0x0012):
  *   0    opcode
@@ -19,7 +21,7 @@ package com.example.myapplication3.data.ble
  * friendly API on top of this; UI code should not normally need to call the encoders directly.
  */
 object BenchControlProtocol {
-    const val PROTOCOL_VERSION = 1
+    const val PROTOCOL_VERSION = 2
 
     // Opcodes
     const val OP_GET_INFO = 0x01
@@ -57,6 +59,7 @@ object BenchControlProtocol {
     const val CAP_POWER_OFF = 0x08
     const val CAP_GET_STATUS = 0x10
     const val CAP_GET_BAUD = 0x20
+    const val CAP_V5_CAPTURE = 0x40 // ops 08–0E: settings, trigger, record, capture status, download
 
     // Reply data lengths when status = OK
     const val INFO_LEN = 8
@@ -112,7 +115,7 @@ object BenchControlProtocol {
         val capabilities: Int,      // CAP_* bits
         val mode: Int,              // current SET_MODE value, 0xFF = all
         val streamEnabled: Boolean,
-        val uartChannels: Int,      // 4 in the sniffer build, 0 otherwise
+        val uartChannels: Int,      // V5: 2 (RX and TX); 0 when the build has no UART
         val firmwareBuildId: Int    // 0 if unknown
     ) {
         val isSnifferBuild: Boolean get() = payloadMode == 1
@@ -122,6 +125,7 @@ object BenchControlProtocol {
         val canPowerOff: Boolean get() = capabilities and CAP_POWER_OFF != 0
         val canGetStatus: Boolean get() = capabilities and CAP_GET_STATUS != 0
         val canGetBaud: Boolean get() = capabilities and CAP_GET_BAUD != 0
+        val canV5Capture: Boolean get() = capabilities and CAP_V5_CAPTURE != 0
     }
 
     /** GET_STATUS reply data. Null fields mean the board reported "unknown". */
@@ -138,11 +142,12 @@ object BenchControlProtocol {
     )
 
     /**
-     * GET_CAPTURE_STATUS (0D) reply data: the FPGA `STATUS` register and `REC_BYTES`.
+     * GET_CAPTURE_STATUS (0D) reply: STATUS LE32 · REC_BYTES LE32 · ERR_CNT LE32 (12 bytes).
+     * An 8-byte reply (no ERR_CNT) is still accepted; [errCount] is then 0.
      * STATUS: bits 2:0 state · bit 3 RESTARTED · bit 4 RATE_ERR · bit 5 FRAME_ERR · bit 6 DROPPED ·
      * bit 7 BUS_STUCK · bits 15:8 active protocol.
      */
-    data class CaptureStatus(val status: Long, val recBytes: Long) {
+    data class CaptureStatus(val status: Long, val recBytes: Long, val errCount: Long = 0) {
         val state: Int get() = (status and 0x07).toInt()
         val restarted: Boolean get() = status and 0x08 != 0L
         val rateError: Boolean get() = status and 0x10 != 0L
@@ -222,7 +227,11 @@ object BenchControlProtocol {
         return command(OP_GET_SETTING, requestId, settingId)
     }
 
-    /** 0A SET_TRIGGER: [TRIG_LEN (bits 2:0 length, bit 4 line)][TRIG LE32]; first SPI/UART wire byte = first TRIG byte. */
+    /**
+     * 0A SET_TRIGGER: [TRIG_LEN][0–4 TRIG bytes, first wire byte = lowest].
+     * The MCU accepts any of those lengths. This sends the full LE32 (high bytes 0) so a CAN IDE
+     * in bit 31 is always on the wire; unused high bytes do not change the value.
+     */
     fun encodeSetTrigger(requestId: Int, trigLen: Int, trigValue: Long): ByteArray {
         require(trigLen in 0..0xFF) { "trig_len $trigLen" }
         require(trigValue in 0..0xFFFFFFFFL) { "trig $trigValue" }
@@ -295,9 +304,10 @@ object BenchControlProtocol {
 
     fun decodeSetting(data: ByteArray): Long? = if (data.size != SETTING_LEN) null else u32le(data, 0)
 
-    /** [STATUS LE32][REC_BYTES LE32]; longer replies are accepted (extra bytes ignored). */
+    /** [STATUS LE32][REC_BYTES LE32][ERR_CNT LE32]. 8 bytes is accepted (ERR_CNT = 0); shorter is not. */
     fun decodeCaptureStatus(data: ByteArray): CaptureStatus? =
-        if (data.size < CAPTURE_STATUS_LEN) null else CaptureStatus(u32le(data, 0), u32le(data, 4))
+        if (data.size < CAPTURE_STATUS_LEN) null
+        else CaptureStatus(u32le(data, 0), u32le(data, 4), if (data.size >= 12) u32le(data, 8) else 0)
 
     fun decodePowerOff(data: ByteArray): PowerOffOutcome? =
         if (data.size != POWER_OFF_LEN) null else PowerOffOutcome.fromCode(u8(data, 0))
