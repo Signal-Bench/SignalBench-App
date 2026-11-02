@@ -7,7 +7,7 @@ import com.example.myapplication3.data.model.ProtocolData
  * docs/PROTOCOL_V3_CONTRACT.md section 4:
  *
  *   0-1  seq, u16 LE (one counter for every notification, reset to 0 on each connection)
- *   2    battery %, 0..100, 0xFF = unknown
+ *   2    battery %, 0..100, 0xFF = unknown (101..254 also treated as unknown)
  *   3    FPGA error bits
  *   4    MCU error bits (0xFF = no protocol selected, whole-byte sentinel)
  *   5    protocol: 00 I2C, 01 SPI, 02 DIO, 03 CAN, 04 UART, FF none (heartbeat = FF with len 0)
@@ -16,9 +16,10 @@ import com.example.myapplication3.data.model.ProtocolData
  *
  * One notification = one packet = one protocol. Decoding is strict: a notification that breaks a
  * rule is rejected whole ([Result.Rejected] with the reason), never half-decoded. Rejected:
- * fewer than 7 or more than 244 bytes, len != size - 7, protocol byte not 00..04/FF, battery
- * above 100 other than FF, a TLV that overruns len, a known TLV with the wrong fixed length, and a
- * group member TLV outside its group (e.g. I2C data before the 0x14 segment start).
+ * fewer than 7 or more than 244 bytes, len != size - 7, a TLV that overruns len, a known TLV with
+ * the wrong fixed length, and a group member TLV outside its group (e.g. I2C data before the 0x14
+ * segment start). Not rejected: battery 101..254 (reported as unknown, null) and protocol 05..FE
+ * (header decoded, every TLV except overflow 0x03 returned as unknown).
  * Unknown TLV types, and types that belong to a different protocol than the header's, are
  * skipped and returned in [Packet.unknownTlvs] (FSR-APP-001).
  *
@@ -93,7 +94,7 @@ object SbPacketDecoder {
 
     data class Packet(
         val seq: Int,
-        val batteryPercent: Int?,       // null when the board sends 0xFF
+        val batteryPercent: Int?,       // null when the board sends 0xFF (or reserved 101..254)
         val fpgaErrorBits: Int,
         val mcuErrorBits: Int,
         val protocol: Int,              // PROTOCOL_*
@@ -162,10 +163,8 @@ object SbPacketDecoder {
         if (bytes.size < HEADER_LEN) fail("shorter than the 7-byte header (${bytes.size})")
         if (bytes.size > MAX_PACKET_LEN) fail("longer than $MAX_PACKET_LEN bytes (${bytes.size})")
         val seq = u16le(bytes, 0)
-        val battery = u8(bytes, 2)
-        if (battery > 100 && battery != BATTERY_UNKNOWN) fail("battery $battery out of range")
-        val protocol = u8(bytes, 5)
-        if (protocol > PROTOCOL_UART && protocol != PROTOCOL_NONE) fail("bad protocol byte 0x%02X".format(protocol))
+        val battery = u8(bytes, 2)      // 101..254 (reserved) is reported as unknown, not rejected
+        val protocol = u8(bytes, 5)     // 05..FE (reserved): header kept, every TLV left unknown
         val len = u8(bytes, 6)
         if (len != bytes.size - HEADER_LEN) fail("len $len != notification length - 7 (${bytes.size - HEADER_LEN})")
 
@@ -205,7 +204,7 @@ object SbPacketDecoder {
 
         return Packet(
             seq = seq,
-            batteryPercent = if (battery == BATTERY_UNKNOWN) null else battery,
+            batteryPercent = if (battery > 100) null else battery,
             fpgaErrorBits = u8(bytes, 3),
             mcuErrorBits = u8(bytes, 4),
             protocol = protocol,

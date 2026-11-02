@@ -60,18 +60,32 @@ class SbPacketDecoderTest {
     }
 
     @Test
-    fun `battery 0 and 100 accepted, 101 and FE rejected`() {
+    fun `battery 0 and 100 kept, 101 to FE reported as unknown and packet kept`() {
         assertEquals(0, decode(pkt(0, 4, "", battery = 0))!!.batteryPercent)
         assertEquals(100, decode(pkt(0, 4, "", battery = 100))!!.batteryPercent)
-        assertNull(decode(pkt(0, 4, "", battery = 101)))
-        assertNull(decode(pkt(0, 4, "", battery = 0xFE)))
+        val p101 = decode(pkt(7, 4, "52 01 00  51 01 41", battery = 101))!!
+        assertNull(p101.batteryPercent)
+        assertEquals(7, p101.seq)
+        assertEquals(1, p101.items.size)
+        assertNull(decode(pkt(0, 4, "", battery = 0xFE))!!.batteryPercent)
+    }
+
+    @Test
+    fun `protocol 05 to FE - header decoded, every TLV unknown`() {
+        for (proto in listOf(0x05, 0x10, 0xFE)) {
+            val p = decode(pkt(3, proto, "03 02 02 00  40 04 01 00 00 00  7E 01 00"))!!
+            assertEquals(3, p.seq)
+            assertEquals(proto, p.protocol)
+            assertEquals(57, p.batteryPercent)
+            assertTrue(p.items.isEmpty())
+            assertEquals(listOf(0x40, 0x7E), p.unknownTlvs.map { it.type })
+            assertEquals(2, p.overflowCount) // TLV 0x03 is protocol-independent
+        }
     }
 
     @Test
     fun `malformed notifications are rejected whole`() {
         assertTrue(rejected(hex("00 00 39 00 00 03")).contains("shorter"))           // 6 bytes
-        assertTrue(rejected(hex("00 00 39 00 00 05 00")).contains("protocol"))       // protocol 05
-        assertTrue(rejected(hex("00 00 39 00 00 10 00")).contains("protocol"))       // old SB system transport
         assertTrue(rejected(hex("00 00 39 00 00 03 05  40 04 01")).contains("len"))  // len says 5, has 3
         assertTrue(rejected(hex("00 00 39 00 00 03 01  40")).contains("overruns"))   // TLV header cut off
         assertTrue(rejected(hex("00 00 39 00 00 03 04  40 04 01 00")).contains("overruns")) // TLV value cut off
