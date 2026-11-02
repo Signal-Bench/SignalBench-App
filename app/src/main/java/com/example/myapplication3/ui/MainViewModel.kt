@@ -230,6 +230,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _dioStates = MutableStateFlow<Map<Int, List<Boolean>>>(emptyMap())
     val dioStates: StateFlow<Map<Int, List<Boolean>>> = _dioStates
 
+    // FPGA errors byte of the latest packet (merged bits, M9).
+    private val _fpgaErrorBits = MutableStateFlow(0)
+    val fpgaErrorBits: StateFlow<Int> = _fpgaErrorBits
+
+    private val _selectedProtocol = MutableStateFlow<Protocol?>(null)
+    val selectedProtocol: StateFlow<Protocol?> = _selectedProtocol
+
+    private val _settings = MutableStateFlow(AllSettings())
+    val settings: StateFlow<AllSettings> = _settings
+
+    private val _triggers = MutableStateFlow<Map<Protocol, TriggerConfig>>(emptyMap())
+    val triggers: StateFlow<Map<Protocol, TriggerConfig>> = _triggers
+    private val appMatchers = mutableMapOf<Protocol, AppTriggerMatcher>()
+
+    private val _streaming = MutableStateFlow(false)
+    val streaming: StateFlow<Boolean> = _streaming
+
+    private var recordFlow: RecordFlow? = null
+    private val _recordState = MutableStateFlow<RecordFlow.State>(RecordFlow.State.Idle)
+    val recordState: StateFlow<RecordFlow.State> = _recordState
+    private val _recordStatusText = MutableStateFlow("Idle")
+    val recordStatusText: StateFlow<String> = _recordStatusText
+    private var recordJob: Job? = null
+
+    private val dioTimeline = DioTimeline()
+    private val _dioPoints = MutableStateFlow<List<DioTimeline.Point>>(emptyList())
+    val dioPoints: StateFlow<List<DioTimeline.Point>> = _dioPoints
+
     private var mockJob: Job? = null
 
     init {
@@ -847,34 +875,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // =====================================================================================
     // V5: protocol settings, streaming cutoff, triggers, record mode (V5_MCU_APP_SPEC A1–A8)
     // =====================================================================================
-
-    // FPGA errors byte of the latest packet (merged bits, M9).
-    private val _fpgaErrorBits = MutableStateFlow(0)
-    val fpgaErrorBits: StateFlow<Int> = _fpgaErrorBits
-
-    private val _selectedProtocol = MutableStateFlow<Protocol?>(null)
-    val selectedProtocol: StateFlow<Protocol?> = _selectedProtocol
-
-    private val _settings = MutableStateFlow(AllSettings())
-    val settings: StateFlow<AllSettings> = _settings
-
-    private val _triggers = MutableStateFlow<Map<Protocol, TriggerConfig>>(emptyMap())
-    val triggers: StateFlow<Map<Protocol, TriggerConfig>> = _triggers
-    private val appMatchers = mutableMapOf<Protocol, AppTriggerMatcher>()
-
-    private val _streaming = MutableStateFlow(false)
-    val streaming: StateFlow<Boolean> = _streaming
-
-    private var recordFlow: RecordFlow? = null
-    private val _recordState = MutableStateFlow<RecordFlow.State>(RecordFlow.State.Idle)
-    val recordState: StateFlow<RecordFlow.State> = _recordState
-    private val _recordStatusText = MutableStateFlow("Idle")
-    val recordStatusText: StateFlow<String> = _recordStatusText
-    private var recordJob: Job? = null
-
-    private val dioTimeline = DioTimeline()
-    private val _dioPoints = MutableStateFlow<List<DioTimeline.Point>>(emptyList())
-    val dioPoints: StateFlow<List<DioTimeline.Point>> = _dioPoints
 
     fun triggerFor(p: Protocol): TriggerConfig = _triggers.value[p] ?: TriggerConfig.None
 
