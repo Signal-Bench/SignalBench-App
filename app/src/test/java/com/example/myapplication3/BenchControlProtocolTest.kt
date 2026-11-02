@@ -143,6 +143,47 @@ class BenchControlProtocolTest {
         assertNull(BenchControlProtocol.decodePowerOff(hex("03")))
     }
 
+    // ---- Protocol v3 additions (docs/PROTOCOL_V3_CONTRACT.md section 5) ----
+
+    @Test
+    fun `v3 - SET_SPI_CFG encoding and capability bit`() {
+        assertArrayEquals(hex("08 05 00"), BenchControlProtocol.encodeSetSpiCfg(5, 0))
+        assertArrayEquals(hex("08 06 03"), BenchControlProtocol.encodeSetSpiCfg(6,
+            BenchControlProtocol.SPI_CFG_CPHA or BenchControlProtocol.SPI_CFG_CPOL))
+        assertArrayEquals(hex("08 07 07"), BenchControlProtocol.encodeSetSpiCfg(7, 0x07))
+        assertThrows(IllegalArgumentException::class.java) { BenchControlProtocol.encodeSetSpiCfg(1, 0x08) }
+        assertThrows(IllegalArgumentException::class.java) { BenchControlProtocol.encodeSetSpiCfg(0, 0) }
+        val info = BenchControlProtocol.decodeDeviceInfo(hex("01 01 7F FF 01 04 00 00"))!!
+        assertTrue(info.canSetSpiCfg)
+        assertFalse(BenchControlProtocol.decodeDeviceInfo(hex("01 01 3F FF 01 04 00 00"))!!.canSetSpiCfg)
+        val r = BenchControlProtocol.parseReply(hex("88 07 00"))!!
+        assertEquals(BenchControlProtocol.OP_SET_SPI_CFG, r.opcode)
+        assertEquals(Status.OK, r.status)
+    }
+
+    @Test
+    fun `v3 - GET_STATUS accepts 11 bytes (old firmware) and 13 bytes (cfg_gen, probe_mode_confirmed)`() {
+        val old = BenchControlProtocol.decodeBoardStatus(hex("39 2C 0F B0 FF 00 00 00 00 00 00"))!!
+        assertNull(old.cfgGen)
+        assertNull(old.probeModeConfirmed)
+        assertFalse(old.probeModeUnconfirmed)
+
+        val v3 = BenchControlProtocol.decodeBoardStatus(hex("39 2C 0F B0 FF 00 00 00 00 08 00 2A 03"))!!
+        assertEquals(57, v3.batteryPercent)
+        assertEquals(0x08, v3.fpgaErrors)
+        assertEquals(0x2A, v3.cfgGen)
+        assertEquals(3, v3.probeModeConfirmed)
+        assertFalse(v3.probeModeUnconfirmed)
+
+        val unconfirmed = BenchControlProtocol.decodeBoardStatus(hex("39 2C 0F B0 FF 00 00 00 00 08 00 05 FF"))!!
+        assertEquals(5, unconfirmed.cfgGen)
+        assertNull(unconfirmed.probeModeConfirmed)
+        assertTrue(unconfirmed.probeModeUnconfirmed)
+
+        assertNull(BenchControlProtocol.decodeBoardStatus(ByteArray(12)))
+        assertNull(BenchControlProtocol.decodeBoardStatus(ByteArray(14)))
+    }
+
     @Test
     fun `malformed replies`() {
         assertNull(BenchControlProtocol.parseReply(hex("86 07")))          // too short

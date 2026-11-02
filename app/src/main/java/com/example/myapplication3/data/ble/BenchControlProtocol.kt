@@ -29,6 +29,7 @@ object BenchControlProtocol {
     const val OP_GET_BAUD = 0x05
     const val OP_GET_STATUS = 0x06
     const val OP_POWER_OFF = 0x07
+    const val OP_SET_SPI_CFG = 0x08     // protocol v3 (docs/PROTOCOL_V3_CONTRACT.md section 5)
 
     const val REPLY_FLAG = 0x80
     const val POWER_OFF_CONFIRM = 0xA5
@@ -49,10 +50,20 @@ object BenchControlProtocol {
     const val CAP_POWER_OFF = 0x08
     const val CAP_GET_STATUS = 0x10
     const val CAP_GET_BAUD = 0x20
+    const val CAP_SET_SPI_CFG = 0x40
+
+    // SET_SPI_CFG cfg bits (same as the FPGA config block spi_cfg, contract section 3)
+    const val SPI_CFG_CPHA = 0x01
+    const val SPI_CFG_CPOL = 0x02
+    const val SPI_CFG_LSB_FIRST = 0x04
+    const val SPI_CFG_MASK = 0x07
+
+    const val PROBE_MODE_UNCONFIRMED = 0xFF
 
     // Reply data lengths when status = OK
     const val INFO_LEN = 8
-    const val STATUS_LEN = 11
+    const val STATUS_LEN = 11           // v1/v2 firmware
+    const val STATUS_LEN_V3 = 13        // v3: + cfg_gen, probe_mode_confirmed
     const val BAUD_LEN = 4
     const val POWER_OFF_LEN = 1
 
@@ -104,6 +115,7 @@ object BenchControlProtocol {
         val canPowerOff: Boolean get() = capabilities and CAP_POWER_OFF != 0
         val canGetStatus: Boolean get() = capabilities and CAP_GET_STATUS != 0
         val canGetBaud: Boolean get() = capabilities and CAP_GET_BAUD != 0
+        val canSetSpiCfg: Boolean get() = capabilities and CAP_SET_SPI_CFG != 0
     }
 
     /** GET_STATUS reply data. Null fields mean the board reported "unknown". */
@@ -116,8 +128,14 @@ object BenchControlProtocol {
         val charging: Boolean,
         val chargeFull: Boolean,
         val fpgaErrors: Int,        // same bitmask as the data-packet prefix
-        val mcuErrors: Int
-    )
+        val mcuErrors: Int,
+        // v3 firmware only (13-byte reply); null from 11-byte (older) firmware.
+        val cfgGen: Int? = null,               // last FPGA config generation
+        val probeModeConfirmed: Int? = null    // probe mode echoed by the FPGA; null also when FF (not confirmed)
+    ) {
+        /** True when the reply came from v3 firmware but the FPGA has not confirmed the probe mode yet. */
+        val probeModeUnconfirmed: Boolean get() = cfgGen != null && probeModeConfirmed == null
+    }
 
     /** POWER_OFF reply data. */
     enum class PowerOffOutcome(val code: Int, val message: String) {
@@ -163,6 +181,12 @@ object BenchControlProtocol {
 
     fun encodePowerOff(requestId: Int): ByteArray = command(OP_POWER_OFF, requestId, POWER_OFF_CONFIRM)
 
+    /** [cfg] = SPI_CFG_* bits (CPHA, CPOL, LSB-first); other bits must be 0. */
+    fun encodeSetSpiCfg(requestId: Int, cfg: Int): ByteArray {
+        require(cfg and SPI_CFG_MASK.inv() == 0) { "spi cfg 0x${cfg.toString(16)}" }
+        return command(OP_SET_SPI_CFG, requestId, cfg)
+    }
+
     private fun command(opcode: Int, requestId: Int, vararg args: Int): ByteArray {
         require(requestId in 1..255) { "request_id must be 1..255 (0 is reserved), got $requestId" }
         val out = ByteArray(2 + args.size)
@@ -200,7 +224,7 @@ object BenchControlProtocol {
     }
 
     fun decodeBoardStatus(data: ByteArray): BoardStatus? {
-        if (data.size != STATUS_LEN) return null
+        if (data.size != STATUS_LEN && data.size != STATUS_LEN_V3) return null
         val pct = u8(data, 0)
         val mv = u16le(data, 1)
         val ma = u16le(data, 3)
@@ -213,7 +237,9 @@ object BenchControlProtocol {
             charging = u8(data, 7) != 0,
             chargeFull = u8(data, 8) != 0,
             fpgaErrors = u8(data, 9),
-            mcuErrors = u8(data, 10)
+            mcuErrors = u8(data, 10),
+            cfgGen = if (data.size == STATUS_LEN_V3) u8(data, 11) else null,
+            probeModeConfirmed = if (data.size == STATUS_LEN_V3) u8(data, 12).takeIf { it != PROBE_MODE_UNCONFIRMED } else null
         )
     }
 
