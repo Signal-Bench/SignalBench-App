@@ -86,13 +86,31 @@ class SbStreamDecoder(
     /** Address byte of the I2C transaction left open by a cont_next segment, if any. */
     private var openI2cAddress: Int? = null
 
+    /** FPGA us_ctr (I2C/SPI/DIO/UART share it) and the CAN bit-time counter, unwrapped separately. */
+    private val usUnwrapper = TimestampUnwrapper()
+    private val canUnwrapper = TimestampUnwrapper()
+
     fun reset() {
         seqTracker.reset()
         openI2cAddress = null
+        usUnwrapper.reset()
+        canUnwrapper.reset()
     }
 
     /** Decodes one notification; null if rejected (counted in [SeqTracker.Stats.rejected]). */
-    fun decode(bytes: ByteArray, now: Long = System.currentTimeMillis()): SbPacketDecoder.Packet? {
+    fun decode(bytes: ByteArray, now: Long = System.currentTimeMillis()): SbPacketDecoder.Packet? =
+        decodeTracked(bytes, now)?.let { p -> p.copy(items = p.items.map(::withUnwrappedTimestamp)) }
+
+    private fun withUnwrappedTimestamp(item: ProtocolData): ProtocolData = when (item) {
+        is ProtocolData.I2C -> item.fpgaTimestampUs?.let { item.copy(fpgaTimestampUnwrappedUs = usUnwrapper.unwrap(it)) }
+        is ProtocolData.SPI -> item.fpgaTimestampUs?.let { item.copy(fpgaTimestampUnwrappedUs = usUnwrapper.unwrap(it)) }
+        is ProtocolData.DigitalIO -> item.fpgaTimestampUs?.let { item.copy(fpgaTimestampUnwrappedUs = usUnwrapper.unwrap(it)) }
+        is ProtocolData.UART -> item.fpgaTimestampUs?.let { item.copy(fpgaTimestampUnwrappedUs = usUnwrapper.unwrap(it)) }
+        is ProtocolData.CAN -> item.fpgaTimestamp?.let { item.copy(fpgaTimestampUnwrapped = canUnwrapper.unwrap(it)) }
+        else -> null
+    } ?: item
+
+    private fun decodeTracked(bytes: ByteArray, now: Long): SbPacketDecoder.Packet? {
         val generation = connectionGeneration()
         if (generation != seenGeneration) {
             if (seenGeneration != null) reset()
@@ -129,5 +147,27 @@ class SbStreamDecoder(
             out
         }
         return packet.copy(items = items)
+    }
+}
+
+/**
+ * Unwraps a free-running u32 counter (FPGA µs timestamps, contract section 1: wraps every ~71.6 min)
+ * into a Long that keeps increasing across wraps. Each value is placed at the signed 32-bit
+ * distance from the previous one, so in-order input is monotonic and a slightly older value
+ * (interleaved records) lands just before it rather than one wrap later. The first value after
+ * construction or [reset] is returned as-is. Not thread-safe.
+ */
+class TimestampUnwrapper {
+    private var lastRaw: Long? = null
+    private var last = 0L
+
+    fun reset() { lastRaw = null; last = 0L }
+
+    fun unwrap(raw: Long): Long {
+        val r = raw and 0xFFFF_FFFFL
+        val prev = lastRaw
+        last = if (prev == null) r else last + (r - prev).toInt().toLong()
+        lastRaw = r
+        return last
     }
 }

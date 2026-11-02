@@ -26,7 +26,8 @@ sealed class ProtocolData {
         val dropped: Boolean = false,
         val partial: Boolean = false,      // last byte incomplete (bits MSB-aligned)
         val fpgaTimestampUs: Long? = null, // µs of the segment's first event, wraps at 2^32
-        val seq: Int? = null               // notification sequence number
+        val seq: Int? = null,               // notification sequence number
+        val fpgaTimestampUnwrappedUs: Long? = null // fpgaTimestampUs unwrapped across 2^32 wraps (SbStreamDecoder)
     ) : ProtocolData()
 
     data class SPI(
@@ -46,7 +47,8 @@ sealed class ProtocolData {
         val partial: Boolean = false,
         val lastByteBits: Int = 8,         // valid bits in the last byte (1..7 when partial)
         val fpgaTimestampUs: Long? = null, // µs of the segment's first byte, wraps at 2^32
-        val seq: Int? = null
+        val seq: Int? = null,
+        val fpgaTimestampUnwrappedUs: Long? = null // fpgaTimestampUs unwrapped across 2^32 wraps (SbStreamDecoder)
     ) : ProtocolData() {
         /** SPI mode 0..3 = CPOL<<1 | CPHA. */
         val mode: Int get() = (if (cpol) 2 else 0) or (if (cpha) 1 else 0)
@@ -66,7 +68,8 @@ sealed class ProtocolData {
         val risingEdges: Long? = null,     // probe-mode-0 edge counter (TLV 0x31), wraps at 2^32
         val glitchCount: Int? = null,      // probe-mode-0 glitch counter (TLV 0x31)
         val fpgaTimestampUs: Long? = null,
-        val seq: Int? = null
+        val seq: Int? = null,
+        val fpgaTimestampUnwrappedUs: Long? = null // fpgaTimestampUs unwrapped across 2^32 wraps (SbStreamDecoder)
     ) : ProtocolData()
 
     data class CAN(
@@ -82,7 +85,8 @@ sealed class ProtocolData {
         val errorCode: Int = 0,          // 0 none, 1 stuff, 2 crc, 3 form, 4 ack, 5 unattributed, 6 stuck-dominant
         val dropped: Boolean = false,    // records were lost before this one
         val fpgaTimestamp: Long? = null, // FPGA bit-time counter (= µs at 1 Mbit/s), wraps at 2^32
-        val seq: Int? = null             // notification sequence number (protocol v3)
+        val seq: Int? = null,             // notification sequence number (protocol v3)
+        val fpgaTimestampUnwrapped: Long? = null // fpgaTimestamp unwrapped across 2^32 wraps (SbStreamDecoder)
     ) : ProtocolData()
 
     data class UART(
@@ -96,7 +100,8 @@ sealed class ProtocolData {
         val breakDetected: Boolean = false,
         val dropped: Boolean = false,
         val fpgaTimestampUs: Long? = null, // µs of the first byte in the run, wraps at 2^32
-        val seq: Int? = null               // notification sequence number (protocol v3)
+        val seq: Int? = null,               // notification sequence number (protocol v3)
+        val fpgaTimestampUnwrappedUs: Long? = null // fpgaTimestampUs unwrapped across 2^32 wraps (SbStreamDecoder)
     ) : ProtocolData()
 
     /** Battery status from the board's fuel gauge (SB transport 0x10, TLV 0xB0), every ~5 s. */
