@@ -69,7 +69,8 @@ class SeqTracker {
 /**
  * Stateful wrapper around [SbPacketDecoder] for one BLE connection: feeds [SeqTracker] and fills
  * in the I2C address of a `cont_prev` segment (which carries no 0x10) from the open transaction it
- * continues, as long as no notification was lost or reordered in between. Call [reset] on connect.
+ * continues, as long as no notification was lost, duplicated or reordered in between (notifications of
+ * other protocols in between are fine). Call [reset] on connect.
  */
 class SbStreamDecoder {
     val seqTracker = SeqTracker()
@@ -93,14 +94,15 @@ class SbStreamDecoder {
         packet.overflowCount?.let { if (it > 0) seqTracker.noteOverflow(it) }
         if (packet.isHeartbeat) seqTracker.noteHeartbeat()
         if (obs.kind == SeqTracker.Kind.DUPLICATE || obs.kind == SeqTracker.Kind.REORDERED) {
-            // Out-of-order data can't continue a segment safely; decode it as-is.
+            // Out-of-order data can't continue a segment safely; decode it as-is and forget the
+            // open transaction.
+            openI2cAddress = null
             return packet
         }
         if (obs.kind == SeqTracker.Kind.GAP) openI2cAddress = null
-        if (packet.protocol != SbPacketDecoder.PROTOCOL_I2C) {
-            if (packet.protocol != SbPacketDecoder.PROTOCOL_NONE) openI2cAddress = null
-            return packet
-        }
+        // Other protocols' notifications interleave with I2C segments (one seq across all
+        // protocols), so they leave the open I2C transaction alone.
+        if (packet.protocol != SbPacketDecoder.PROTOCOL_I2C) return packet
         val items = packet.items.map { item ->
             if (item !is ProtocolData.I2C) return@map item
             val carried = if (item.contPrev && item.addressByte == null) openI2cAddress else null

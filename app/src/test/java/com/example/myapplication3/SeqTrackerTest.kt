@@ -119,6 +119,26 @@ class SeqTrackerTest {
     }
 
     @Test
+    fun `I2C continuation survives an interleaved CAN notification`() {
+        val s = SbStreamDecoder()
+        s.decode(pkt(0, 0, "14 04 00 00 00 00  10 01 A0  11 01 01  12 01 03  13 01 11"))   // 0x50 W, cont_next
+        s.decode(pkt(1, 3, "40 04 23 01 00 00  41 01 00  43 02 18 00  44 04 05 00 00 00"))   // CAN in between
+        val c = s.decode(pkt(2, 0, "14 04 10 00 00 00  11 01 02  12 01 01  13 01 84"))!!      // cont_prev, STOP
+        val seg = c.items.single() as ProtocolData.I2C
+        assertEquals(0x50, seg.address)
+        assertEquals("Write", seg.operation)
+    }
+
+    @Test
+    fun `I2C continuation is dropped on a duplicate notification`() {
+        val s = SbStreamDecoder()
+        s.decode(pkt(5, 0, "14 04 00 00 00 00  10 01 A0  11 01 01  12 01 03  13 01 11"))
+        s.decode(pkt(5, 3, ""))                                                               // duplicate seq
+        val c = s.decode(pkt(6, 0, "14 04 10 00 00 00  11 01 02  12 01 01  13 01 84"))!!
+        assertEquals(-1, (c.items.single() as ProtocolData.I2C).address)
+    }
+
+    @Test
     fun `SPI continuation flags survive across notifications`() {
         val s = SbStreamDecoder()
         val a = s.decode(pkt(0, 1, "23 04 00 00 00 00  20 02 01 02  21 02 11 12  22 01 14"))!!.items.single() as ProtocolData.SPI
