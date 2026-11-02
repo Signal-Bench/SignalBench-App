@@ -28,6 +28,10 @@ data class TlvPacket(
     }
 }
 
+/**
+ * Legacy app-invented bare TLVs. Since protocol v3 this is used ONLY for MockBleEngine traffic;
+ * board notifications go through SbPacketDecoder.
+ */
 object TlvDecoder {
     const val TYPE_I2C = 0x12
     const val TYPE_SPI = 0x22

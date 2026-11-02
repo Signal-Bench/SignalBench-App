@@ -21,10 +21,8 @@ import com.example.myapplication3.data.datastore.AppTheme
 import com.example.myapplication3.data.datastore.TranslationMode
 import com.example.myapplication3.data.model.BleDevice
 import com.example.myapplication3.data.model.ProtocolData
-import com.example.myapplication3.data.tlv.SbFrameDecoder
-import com.example.myapplication3.data.tlv.StatusPacketDecoder
+import com.example.myapplication3.data.tlv.SbStreamDecoder
 import com.example.myapplication3.data.tlv.TlvDecoder
-import com.example.myapplication3.data.tlv.TlvPacket
 import com.example.myapplication3.service.BackgroundBleService
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
@@ -179,6 +177,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var rawEntryIndex = 0
     private var bleAccumulator = byteArrayOf()
 
+    // Protocol v3 decoder for board notifications; its seqTracker holds gap/reorder/overflow/reject counts.
+    private val sbStreamDecoder = SbStreamDecoder()
+
     private val _isRecording = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val isRecording: StateFlow<Map<String, Boolean>> = _isRecording
 
@@ -249,6 +250,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         bleManager.connectionState
             .filter { it == BluetoothProfile.STATE_DISCONNECTED }
             .onEach {
+                sbStreamDecoder.reset() // board restarts seq at 0 on the next connection
                 _batteryPercent.value = null
                 _fpgaErrors.value = emptyList()
                 _mcuErrors.value = emptyList()
@@ -296,7 +298,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mockJob = null
     }
 
-    // fromBoard = false for mock traffic, which must never reach StatusPacketDecoder (random mock
+    // fromBoard = false for mock traffic, which must never reach SbPacketDecoder (random mock
     // bytes can pass its checks and would show a fake battery % / error banner).
     private suspend fun processRawData(data: ByteArray, fromBoard: Boolean = true) {
         val rawEntry = ProtocolData.Raw(data, ++rawEntryIndex)
@@ -304,41 +306,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         
         checkTriggerAndRecord("Raw Data", rawEntry)
 
-        // Current firmware: [battery %][FPGA errors][MCU errors][protocol][length] + payload, one packet
-        // per notification. Decoded strictly; anything that doesn't fit falls through to the older
-        // SB-frame path below, and other board data is dropped (bare TLVs are mock traffic only).
-        val statusPacket = if (fromBoard) StatusPacketDecoder.decode(data) else null
-        if (statusPacket != null) {
-            _batteryPercent.value = statusPacket.batteryPercent
-            _fpgaErrors.value = statusPacket.fpgaErrors
-            _mcuErrors.value = statusPacket.mcuErrors
-            // Same TLVs as inside SB frames, so they go through the same mapping as the SB branch.
-            val frame = StatusPacketDecoder.toSbFrame(data) ?: return
-            frame.items.forEach { handleProtocolData(it) }
-            frame.otherTlvs.forEach { tlv ->
-                handleProtocolData(TlvDecoder.parseProtocolData(TlvPacket(tlv.type, tlv.value.size, tlv.value)))
-            }
-            return
-        }
-
-        // SignalBench firmware sends exactly one complete SB frame ("SB" header + TLVs) per
-        // notification, so it is decoded per notification with no accumulator.
-        if (SbFrameDecoder.isSbFrame(data)) {
-            val frame = SbFrameDecoder.decode(data) ?: return // corrupt/truncated: drop whole frame
-            frame.items.forEach { handleProtocolData(it) }
-            // Transports this decoder doesn't model (I2C/SPI/DIO) keep the existing TLV mapping.
-            frame.otherTlvs.forEach { tlv ->
-                handleProtocolData(TlvDecoder.parseProtocolData(TlvPacket(tlv.type, tlv.value.size, tlv.value)))
-            }
-            return
-        }
-
+        // Protocol v3 (docs/PROTOCOL_V3_CONTRACT.md): [seq LE16][battery %][FPGA err][MCU err][protocol][len]
+        // + TLVs, one packet per notification. Decoded strictly; anything else from the board is dropped.
         if (fromBoard) {
-            // Live board data must parse as StatusPacket or SbFrame; drop unrecognized packets.
+            val packet = sbStreamDecoder.decode(data) ?: return // malformed: dropped, counted in seqTracker
+            _batteryPercent.value = packet.batteryPercent
+            _fpgaErrors.value = packet.fpgaErrors
+            _mcuErrors.value = packet.mcuErrors
+            packet.items.forEach { handleProtocolData(it) }
             return
         }
 
-        // Bare TLV stream (mock mode): accumulate to handle fragmentation
+        // Bare legacy TLV stream (mock mode only): accumulate to handle fragmentation
         bleAccumulator += data
         val (packets, remainder) = TlvDecoder.decodeWithRemainder(bleAccumulator)
         bleAccumulator = remainder

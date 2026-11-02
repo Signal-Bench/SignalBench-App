@@ -11,7 +11,7 @@ import com.example.myapplication3.R
 import com.example.myapplication3.data.ble.BleManager
 import com.example.myapplication3.data.datastore.AppPreferences
 import com.example.myapplication3.data.model.ProtocolData
-import com.example.myapplication3.data.tlv.TlvDecoder
+import com.example.myapplication3.data.tlv.SbPacketDecoder
 import com.example.myapplication3.util.toHexString
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -39,9 +39,8 @@ class BackgroundBleService : Service() {
     private fun observeBleData() {
         serviceScope.launch {
             bleManager.receivedData.collect { data ->
-                val packets = TlvDecoder.decode(data)
-                packets.forEach { packet ->
-                    val protocolData = TlvDecoder.parseProtocolData(packet)
+                val packet = SbPacketDecoder.decode(data) ?: return@collect
+                packet.items.forEach { protocolData ->
                     val protocolName = when(protocolData) {
                         is ProtocolData.I2C -> "I2C"
                         is ProtocolData.SPI -> "SPI"
