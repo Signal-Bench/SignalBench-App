@@ -139,6 +139,22 @@ class SeqTrackerTest {
     }
 
     @Test
+    fun `stream decoder resets itself when a new connection starts, before decoding its first notification`() {
+        var connection = 1L
+        val s = SbStreamDecoder(connectionGeneration = { connection })
+        s.decode(pkt(500, 3, ""))
+        s.decode(pkt(501, 0, "14 04 00 00 00 00  10 01 A0  11 01 01  12 01 03  13 01 11"))  // open I2C txn
+        connection = 2L                                       // BleManager saw STATE_CONNECTED again
+        val first = s.decode(pkt(0, 0, "14 04 10 00 00 00  11 01 02  12 01 01  13 01 84"))!!
+        with(s.seqTracker.stats) {
+            assertEquals(0, lastSeq)
+            assertEquals(1L, received)                        // counters restarted
+            assertEquals(0L, lost + reordered)                // seq 0 is FIRST, not a reorder after 501
+        }
+        assertEquals(-1, (first.items.single() as ProtocolData.I2C).address) // nothing carried over
+    }
+
+    @Test
     fun `SPI continuation flags survive across notifications`() {
         val s = SbStreamDecoder()
         val a = s.decode(pkt(0, 1, "23 04 00 00 00 00  20 02 01 02  21 02 11 12  22 01 14"))!!.items.single() as ProtocolData.SPI

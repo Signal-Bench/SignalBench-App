@@ -178,7 +178,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var bleAccumulator = byteArrayOf()
 
     // Protocol v3 decoder for board notifications; its seqTracker holds gap/reorder/overflow/reject counts.
-    private val sbStreamDecoder = SbStreamDecoder()
+    private val sbStreamDecoder = SbStreamDecoder { bleManager.connectionGeneration }
 
     private val _isRecording = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val isRecording: StateFlow<Map<String, Boolean>> = _isRecording

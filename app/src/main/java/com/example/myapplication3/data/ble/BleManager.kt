@@ -37,6 +37,16 @@ class BleManager private constructor(private val context: Context) {
     private val _connectionState = MutableStateFlow(BluetoothProfile.STATE_DISCONNECTED)
     val connectionState: StateFlow<Int> = _connectionState
 
+    /**
+     * Incremented when a GATT connection is established, before connectionState shows it and
+     * before any notification of that connection can arrive (those need service discovery and a
+     * CCCD write first). SbStreamDecoder compares it per notification to reset its seq tracker on
+     * connect, in the same order as the packets (protocol v3 contract section 4).
+     */
+    @Volatile
+    var connectionGeneration: Long = 0L
+        private set
+
     private val _receivedData = MutableSharedFlow<ByteArray>(
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
@@ -133,6 +143,7 @@ class BleManager private constructor(private val context: Context) {
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+            if (newState == BluetoothProfile.STATE_CONNECTED) connectionGeneration++
             _connectionState.value = newState
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 Log.d("BleManager", "Connected to GATT server. Discovering services...")

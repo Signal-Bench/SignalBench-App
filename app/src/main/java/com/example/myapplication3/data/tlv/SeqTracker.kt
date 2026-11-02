@@ -72,8 +72,16 @@ class SeqTracker {
  * continues, as long as no notification was lost, duplicated or reordered in between (notifications of
  * other protocols in between are fine). Call [reset] on connect.
  */
-class SbStreamDecoder {
+class SbStreamDecoder(
+    /**
+     * Id of the current BLE connection (BleManager.connectionGeneration). When it changes, the next
+     * [decode] resets this decoder before decoding, so a new connection's first notification is
+     * never compared with the previous connection's seq. Default: never changes.
+     */
+    private val connectionGeneration: () -> Long = { 0L }
+) {
     val seqTracker = SeqTracker()
+    private var seenGeneration: Long? = null
 
     /** Address byte of the I2C transaction left open by a cont_next segment, if any. */
     private var openI2cAddress: Int? = null
@@ -85,6 +93,11 @@ class SbStreamDecoder {
 
     /** Decodes one notification; null if rejected (counted in [SeqTracker.Stats.rejected]). */
     fun decode(bytes: ByteArray, now: Long = System.currentTimeMillis()): SbPacketDecoder.Packet? {
+        val generation = connectionGeneration()
+        if (generation != seenGeneration) {
+            if (seenGeneration != null) reset()
+            seenGeneration = generation
+        }
         val packet = SbPacketDecoder.decode(bytes, now)
         if (packet == null) {
             seqTracker.noteRejected()
