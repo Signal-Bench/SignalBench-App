@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.myapplication3.ui.FileInfo
 import com.example.myapplication3.ui.MainViewModel
 import com.example.myapplication3.ui.navigation.Screen
+import com.example.myapplication3.ui.components.BatteryChip
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -55,6 +56,8 @@ data class ProtocolCard(
 fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val exportPath by viewModel.exportPath.collectAsStateWithLifecycle()
+    val battery by viewModel.batteryPercent.collectAsStateWithLifecycle()
+    val simulated by viewModel.isSimulated.collectAsStateWithLifecycle()
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var filesList by remember { mutableStateOf(emptyList<FileInfo>()) }
@@ -228,6 +231,14 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
                     )
                 }
                 
+                // A1: battery of the board (byte 0 of every packet), top right.
+                Row(
+                    Modifier.statusBarsPadding().padding(top = 16.dp, end = 12.dp).align(Alignment.TopEnd),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (simulated) Text("SIMULATED", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                    BatteryChip(battery)
+                }
                 // Home-screen style page indicators at the top
                 Row(
                     Modifier

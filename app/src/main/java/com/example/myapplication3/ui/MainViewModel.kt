@@ -29,7 +29,25 @@ import com.example.myapplication3.service.BackgroundBleService
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
+import com.example.myapplication3.BuildConfig
+import com.example.myapplication3.v5.AllSettings
+import com.example.myapplication3.v5.AppTriggerMatcher
+import com.example.myapplication3.v5.CsvExporter
+import com.example.myapplication3.v5.DioTimeline
+import com.example.myapplication3.v5.Protocol
+import com.example.myapplication3.v5.ProtocolSettings
+import com.example.myapplication3.v5.RecordFlow
+import com.example.myapplication3.v5.Reg
+import com.example.myapplication3.v5.StreamCutoff
+import com.example.myapplication3.v5.TriggerConfig
+import com.example.myapplication3.v5.TriggerEncoder
+import com.example.myapplication3.v5.V5PacketDecoder
+import com.example.myapplication3.v5.registerWrites
+import com.example.myapplication3.v5.sim.SimulatedBoard
+import com.example.myapplication3.v5.sim.SimulatedBoardLink
+import com.example.myapplication3.v5.sim.VectorFile
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
@@ -111,7 +129,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val scannedDevices: StateFlow<List<BleDevice>> = bleManager.scannedDevices
     val isScanning: StateFlow<Boolean> = bleManager.isScanning
-    val connectionState: StateFlow<Int> = bleManager.connectionState
+
+    // Debug-only simulated board (the emulator has no BLE). Replays v5-vectors/mcu/ from the debug
+    // assets, generated packets for protocols without vectors.
+    val simulatorAvailable: Boolean = BuildConfig.DEBUG
+    private val simLink = SimulatedBoardLink(viewModelScope, { SimulatedBoard(loadSimVectors()) })
+    val isSimulated: StateFlow<Boolean> = simLink.connected
+
+    // BLE or simulated board, whichever is connected.
+    val connectionState: StateFlow<Int> = combine(bleManager.connectionState, simLink.connected) { ble, sim ->
+        if (sim) BluetoothProfile.STATE_CONNECTED else ble
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, BluetoothProfile.STATE_DISCONNECTED)
     
     private val _navigationEvents = MutableSharedFlow<String>()
     val navigationEvents: SharedFlow<String> = _navigationEvents.asSharedFlow()
@@ -125,8 +153,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _spiTraffic = MutableStateFlow<List<ProtocolData.SPI>>(emptyList())
     val spiTraffic: StateFlow<List<ProtocolData.SPI>> = _spiTraffic
 
-    private val _digitalIoTraffic = MutableStateFlow<List<ProtocolData.DigitalIO>>(emptyList())
-    val digitalIoTraffic: StateFlow<List<ProtocolData.DigitalIO>> = _digitalIoTraffic
+    private val _digitalIoTraffic = MutableStateFlow<List<ProtocolData>>(emptyList())
+    val digitalIoTraffic: StateFlow<List<ProtocolData>> = _digitalIoTraffic
 
     private val _canTraffic = MutableStateFlow<List<ProtocolData.CAN>>(emptyList())
     val canTraffic: StateFlow<List<ProtocolData.CAN>> = _canTraffic
@@ -154,14 +182,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val mcuErrors: StateFlow<List<String>> = _mcuErrors
 
     // True when the connected board's firmware accepts commands (has the Reply characteristic).
-    val hasControlChannel: StateFlow<Boolean> = bleManager.hasControlChannel
+    val hasControlChannel: StateFlow<Boolean> = combine(bleManager.hasControlChannel, simLink.connected) { a, b -> a || b }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     // Commands to the board. The wrapper functions below are the easy way in; call this directly
     // when you need the typed result (see CommandResult).
     val benchController = BenchController(
-        send = { bleManager.sendCommand(it) },
-        replies = bleManager.controlReplies,
-        channelAvailable = { bleManager.hasControlChannel.value }
+        send = { if (simLink.connected.value) simLink.sendCommand(it) else bleManager.sendCommand(it) },
+        replies = merge(bleManager.controlReplies, simLink.controlReplies),
+        channelAvailable = { simLink.connected.value || bleManager.hasControlChannel.value }
     )
 
     // GET_INFO result (capability bits say which controls to show). Fetched automatically on connect.
@@ -212,7 +241,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        bleManager.connectionState
+        connectionState
             .drop(1)
             .onEach { state ->
                 when (state) {
@@ -229,26 +258,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             .launchIn(viewModelScope)
 
-        bleManager.receivedData
+        merge(bleManager.receivedData, simLink.receivedData)
             .onEach { processRawData(it) }
             .launchIn(viewModelScope)
 
         // Control channel: read capabilities as soon as a board with the Reply characteristic connects.
         // The board drops back to "no protocol" (FF) on every connection, so re-send the last
         // protocol it accepted; commands are serialized, so this runs after GET_INFO.
-        bleManager.hasControlChannel
+        hasControlChannel
             .onEach { available ->
                 if (available) {
                     refreshBoardInfo()
-                    lastBoardMode?.let { setBoardMode(it) }
+                    // The board drops back to "no protocol" on every connection: re-send protocol + settings.
+                    _selectedProtocol.value?.let { applyProtocol(it) }
                 }
             }
             .launchIn(viewModelScope)
 
         // Forget the previous board's status on disconnect.
-        bleManager.connectionState
+        connectionState
             .filter { it == BluetoothProfile.STATE_DISCONNECTED }
             .onEach {
+                _fpgaErrorBits.value = 0
+                recordJob?.cancel()
+                recordFlow?.reset()
+                _recordState.value = RecordFlow.State.Idle
+                _recordStatusText.value = "Idle"
+                _streaming.value = false
                 _batteryPercent.value = null
                 _fpgaErrors.value = emptyList()
                 _mcuErrors.value = emptyList()
@@ -307,17 +343,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Current firmware: [battery %][FPGA errors][MCU errors][protocol][length] + payload, one packet
         // per notification. Decoded strictly; anything that doesn't fit falls through to the older
         // SB-frame path below, and other board data is dropped (bare TLVs are mock traffic only).
-        val statusPacket = if (fromBoard) StatusPacketDecoder.decode(data) else null
-        if (statusPacket != null) {
-            _batteryPercent.value = statusPacket.batteryPercent
-            _fpgaErrors.value = statusPacket.fpgaErrors
-            _mcuErrors.value = statusPacket.mcuErrors
-            // Same TLVs as inside SB frames, so they go through the same mapping as the SB branch.
-            val frame = StatusPacketDecoder.toSbFrame(data) ?: return
-            frame.items.forEach { handleProtocolData(it) }
-            frame.otherTlvs.forEach { tlv ->
-                handleProtocolData(TlvDecoder.parseProtocolData(TlvPacket(tlv.type, tlv.value.size, tlv.value)))
+        // V5: TLV groups per protocol (V5PacketDecoder), merged FPGA error bits (M7, M9).
+        val v5 = if (fromBoard) V5PacketDecoder.decode(data) else null
+        if (v5 != null) {
+            _batteryPercent.value = v5.batteryPercent
+            _fpgaErrorBits.value = v5.fpgaErrorBits
+            _fpgaErrors.value = v5.header.fpgaErrors
+            _mcuErrors.value = v5.header.mcuErrors
+            if (v5.protocol == null) return
+            // A7: in record mode, packets after DOWNLOAD are the recording.
+            recordFlow?.let { flow ->
+                if (flow.state is RecordFlow.State.Downloading) {
+                    flow.onDataPacket(v5.records, System.currentTimeMillis())
+                    publishRecordState()
+                }
             }
+            v5.records.forEach { handleProtocolData(it) }
             return
         }
 
@@ -361,6 +402,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         is ProtocolData.I2C -> "I2C"
         is ProtocolData.SPI -> "SPI"
         is ProtocolData.DigitalIO -> "Digital IO"
+        is ProtocolData.Dio -> "Digital IO"
         is ProtocolData.CAN -> "CAN"
         is ProtocolData.UART -> "UART"
         is ProtocolData.Raw -> "Raw Data"
@@ -373,6 +415,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is ProtocolData.I2C -> _i2cTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.SPI -> _spiTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.DigitalIO -> _digitalIoTraffic.update { (listOf(data) + it).take(200) }
+            is ProtocolData.Dio -> _digitalIoTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.CAN -> _canTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.UART -> _uartTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.Battery -> _batteryStatus.value = data
@@ -381,9 +424,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun checkTriggerAndRecord(protocol: String, data: ProtocolData) {
-        val pattern = appPreferences.getTriggerPattern(protocol).first()
         val isManual = _isRecording.value[protocol] ?: false
-        
+        val v5Protocol = Protocol.fromLabel(protocol)
+        if (v5Protocol != null) {
+            // A4/A5: the protocol's trigger, run app-side on streamed records. Fires once, then
+            // records from the matching record until the user presses Stop.
+            if (!isManual && _recordState.value !is RecordFlow.State.Downloading) {
+                val matcher = appMatchers.getOrPut(v5Protocol) {
+                    AppTriggerMatcher(v5Protocol, triggerFor(v5Protocol), _settings.value.uart.iface)
+                }
+                if (matcher.offer(data)) {
+                    toggleRecording(protocol, true)
+                    _exportStatus.emit("Trigger: ${triggerFor(v5Protocol).describe(v5Protocol, _settings.value.uart.iface)}. Recording until you press Stop.")
+                }
+            }
+            if (_isRecording.value[protocol] == true) {
+                recordingBuffers.getOrPut(protocol) { mutableListOf() }.add(data)
+            }
+            return
+        }
+        val pattern = appPreferences.getTriggerPattern(protocol).first()
         if (!isManual && pattern.isNotEmpty()) {
             val hexData = when(data) {
                 is ProtocolData.I2C -> data.data.toHexString()
@@ -418,6 +478,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun exportData(protocol: String) {
         val buffer = recordingBuffers[protocol] ?: return
         if (buffer.isEmpty()) return
+        if (Protocol.fromLabel(protocol) != null) {
+            saveCsv(protocol, buffer.toList(), "")
+            recordingBuffers[protocol] = mutableListOf()
+            return
+        }
 
         val translationMode = appPreferences.getTranslationMode(protocol).first()
         val now = Date()
@@ -586,6 +651,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     (7 downTo 0).map { bit -> ((byte.toInt() shr bit) and 1) != 0 }
                 }).takeLast(200) }
             }
+            is ProtocolData.Dio -> {
+                dioTimeline.add(data)
+                _dioPoints.value = dioTimeline.points
+            }
             is ProtocolData.DigitalIO -> {
                 _dioStates.update { current ->
                     // Initialize pins if not present
@@ -614,7 +683,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     
     fun disconnect() {
+        if (simLink.connected.value) simLink.disconnect() else bleManager.disconnect()
+    }
+
+    /** Debug builds: connect to the simulated board instead of BLE. */
+    fun connectSimulated() {
+        if (!simulatorAvailable) return
+        clearAllTraffic()
         bleManager.disconnect()
+        simLink.connect()
+    }
+
+    private fun loadSimVectors(): Map<Protocol, List<ByteArray>> = try {
+        val assets = getApplication<Application>().assets
+        val dir = "v5-vectors/mcu"
+        val files = assets.list(dir)?.filter { it in SIM_LOOP_FILES } ?: emptyList()
+        VectorFile.dataByProtocol(files.map { name -> assets.open("$dir/$name").bufferedReader().use { it.readText() } })
+    } catch (e: Exception) {
+        Log.w("MainViewModel", "No simulator vectors: ${e.message}")
+        emptyMap()
     }
 
     fun clearAllTraffic() {
@@ -625,6 +712,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uartTraffic.value = emptyList()
         _rawTraffic.value = emptyList()
         _dioStates.value = emptyMap()
+        dioTimeline.clear()
+        _dioPoints.value = emptyList()
+        appMatchers.values.forEach { it.reset() }
 
         _i2cSclStates.value = List(200) { true }
         _i2cSdaStates.value = List(200) { true }
@@ -636,19 +726,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectProtocol(protocolName: String) {
-        val mode = when (protocolName) {
-            "I2C" -> 0x00
-            "SPI" -> 0x01
-            "Digital IO" -> 0x02
-            "CAN" -> 0x03
-            "UART" -> 0x04
-            else -> null
-        }
-        if (mode != null) {
-            setBoardMode(mode)
-        } else {
+        val p = Protocol.fromLabel(protocolName)
+        if (p == null) {
             Log.e("MainViewModel", "Unknown protocol name: $protocolName")
+            return
         }
+        if (_selectedProtocol.value != p) {
+            recordJob?.cancel()
+            _selectedProtocol.value = p
+            recordFlow = RecordFlow(p)
+            _recordState.value = RecordFlow.State.Idle
+            _recordStatusText.value = "Idle"
+        }
+        applyProtocol(p)
     }
 
     fun sendRawBytes(hexString: String) {
@@ -665,7 +755,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // A command can finish after the link dropped (e.g. its 2 s timeout); its result is then stale.
     private val isConnected: Boolean
-        get() = bleManager.connectionState.value == BluetoothProfile.STATE_CONNECTED
+        get() = connectionState.value == BluetoothProfile.STATE_CONNECTED
 
     private fun postCommandMessage(message: String) {
         if (isConnected) _lastCommandMessage.value = message
@@ -733,6 +823,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "Digital IO" -> {
                 _digitalIoTraffic.value = emptyList()
                 _dioStates.value = emptyMap()
+                dioTimeline.clear()
+                _dioPoints.value = emptyList()
             }
             "CAN" -> _canTraffic.value = emptyList()
             "UART" -> _uartTraffic.value = emptyList()
@@ -752,8 +844,218 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPreambleEncoding(mode: TranslationMode) = viewModelScope.launch { appPreferences.setPreambleEncoding(mode) }
     fun setRunInBackground(enabled: Boolean) = viewModelScope.launch { appPreferences.setRunInBackground(enabled) }
 
+    // =====================================================================================
+    // V5: protocol settings, streaming cutoff, triggers, record mode (V5_MCU_APP_SPEC A1–A8)
+    // =====================================================================================
+
+    // FPGA errors byte of the latest packet (merged bits, M9).
+    private val _fpgaErrorBits = MutableStateFlow(0)
+    val fpgaErrorBits: StateFlow<Int> = _fpgaErrorBits
+
+    private val _selectedProtocol = MutableStateFlow<Protocol?>(null)
+    val selectedProtocol: StateFlow<Protocol?> = _selectedProtocol
+
+    private val _settings = MutableStateFlow(AllSettings())
+    val settings: StateFlow<AllSettings> = _settings
+
+    private val _triggers = MutableStateFlow<Map<Protocol, TriggerConfig>>(emptyMap())
+    val triggers: StateFlow<Map<Protocol, TriggerConfig>> = _triggers
+    private val appMatchers = mutableMapOf<Protocol, AppTriggerMatcher>()
+
+    private val _streaming = MutableStateFlow(false)
+    val streaming: StateFlow<Boolean> = _streaming
+
+    private var recordFlow: RecordFlow? = null
+    private val _recordState = MutableStateFlow<RecordFlow.State>(RecordFlow.State.Idle)
+    val recordState: StateFlow<RecordFlow.State> = _recordState
+    private val _recordStatusText = MutableStateFlow("Idle")
+    val recordStatusText: StateFlow<String> = _recordStatusText
+    private var recordJob: Job? = null
+
+    private val dioTimeline = DioTimeline()
+    private val _dioPoints = MutableStateFlow<List<DioTimeline.Point>>(emptyList())
+    val dioPoints: StateFlow<List<DioTimeline.Point>> = _dioPoints
+
+    fun triggerFor(p: Protocol): TriggerConfig = _triggers.value[p] ?: TriggerConfig.None
+
+    fun estimateFor(p: Protocol): StreamCutoff.Estimate = StreamCutoff.estimate(_settings.value.forProtocol(p))
+
+    /** Stream allowed for this protocol's current settings (A3); otherwise record mode. */
+    fun isStreamMode(p: Protocol): Boolean = estimateFor(p).streamAllowed
+
+    private fun publishRecordState() {
+        val f = recordFlow ?: return
+        _recordState.value = f.state
+        _recordStatusText.value = f.statusText
+    }
+
+    /** SET_MODE + every settings register of [p], then start streaming if allowed (else stop). */
+    private fun applyProtocol(p: Protocol) = viewModelScope.launch {
+        val mode = benchController.setMode(p.code)
+        if (mode !is CommandResult.Ok) { postCommandMessage(mode.message); return@launch }
+        lastBoardMode = p.code
+        if (!writeSettings(_settings.value.forProtocol(p), null)) return@launch
+        if (isStreamMode(p)) startStream() else if (_streaming.value) stopStream()
+    }
+
+    /** Sends the registers that differ from [old] (all when null). False if the board refused one. */
+    private suspend fun writeSettings(new: ProtocolSettings, old: ProtocolSettings?): Boolean {
+        val oldWrites = old?.registerWrites()?.toMap() ?: emptyMap()
+        for ((reg, value) in new.registerWrites()) {
+            if (oldWrites[reg] == value) continue
+            val r = if (reg == Reg.UART_BAUD) benchController.setBaud(0, value)
+                else benchController.setSetting(reg, value)
+            if (r !is CommandResult.Ok) {
+                postCommandMessage(r.message)
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * A2: save new settings for one protocol. If it's the selected protocol the board restarts the
+     * capture: the live view is cleared, a waiting recording is discarded, and stream/record mode is
+     * re-evaluated (A3).
+     */
+    fun updateSettings(new: ProtocolSettings) {
+        val p = new.protocol
+        val old = _settings.value.forProtocol(p)
+        if (old == new) return
+        _settings.value = _settings.value.with(new)
+        appMatchers.remove(p)
+        if (_selectedProtocol.value != p) return
+        clearTraffic(p.label)
+        if (recordFlow?.onSettingsChanged() == true) {
+            recordJob?.cancel()
+            publishRecordState()
+        }
+        viewModelScope.launch {
+            if (!writeSettings(new, old)) return@launch
+            val wasStream = StreamCutoff.estimate(old).streamAllowed
+            val nowStream = StreamCutoff.estimate(new).streamAllowed
+            when {
+                !nowStream && _streaming.value -> stopStream()
+                nowStream && !wasStream -> startStream()
+            }
+            postCommandMessage("Settings applied; the capture restarted")
+        }
+    }
+
+    /** A4: set the protocol's trigger. While armed on the board it is re-sent (the FPGA re-arms). */
+    fun updateTrigger(p: Protocol, t: TriggerConfig) {
+        _triggers.update { it + (p to t) }
+        appMatchers.remove(p)
+        val armed = _recordState.value == RecordFlow.State.Armed || _recordState.value == RecordFlow.State.Recording
+        if (armed && _selectedProtocol.value == p) viewModelScope.launch { sendTrigger(p) }
+    }
+
+    private suspend fun sendTrigger(p: Protocol): Boolean {
+        val regs = TriggerEncoder.encode(p, triggerFor(p), _settings.value.uart.iface) ?: return true
+        val r = benchController.setTrigger(regs.trigLen, regs.trigValue)
+        if (r !is CommandResult.Ok) { postCommandMessage(r.message); return false }
+        return true
+    }
+
+    fun startStream() = viewModelScope.launch {
+        val r = benchController.setStreamEnabled(true)
+        if (r is CommandResult.Ok) _streaming.value = true else postCommandMessage(r.message)
+    }
+
+    fun stopStream() = viewModelScope.launch {
+        val r = benchController.setStreamEnabled(false)
+        if (r is CommandResult.Ok) _streaming.value = false else postCommandMessage(r.message)
+    }
+
+    /** Record mode: send the trigger, ARM, then poll GET_CAPTURE_STATUS until DONE (M6). */
+    fun armRecording() {
+        val p = _selectedProtocol.value ?: return
+        val flow = recordFlow ?: RecordFlow(p).also { recordFlow = it }
+        recordJob?.cancel()
+        recordJob = viewModelScope.launch {
+            if (!sendTrigger(p)) return@launch
+            val r = benchController.armRecord()
+            if (r !is CommandResult.Ok) { postCommandMessage(r.message); return@launch }
+            _streaming.value = false
+            flow.onArmed()
+            publishRecordState()
+            while (true) {
+                delay(RECORD_POLL_MS)
+                val st = benchController.getCaptureStatus()
+                if (st is CommandResult.Ok) {
+                    flow.onStatus(st.value)
+                    publishRecordState()
+                    if (flow.state !is RecordFlow.State.Armed && flow.state !is RecordFlow.State.Recording) break
+                }
+            }
+        }
+    }
+
+    /** Record mode: read REC_BYTES, DOWNLOAD, collect packets until they stop, then save the CSV. */
+    fun downloadRecording() {
+        val p = _selectedProtocol.value ?: return
+        val flow = recordFlow ?: return
+        recordJob?.cancel()
+        recordJob = viewModelScope.launch {
+            val st = benchController.getCaptureStatus()
+            if (st !is CommandResult.Ok) { postCommandMessage(st.message); return@launch }
+            flow.onStatus(st.value)
+            val done = flow.state as? RecordFlow.State.Done
+            if (done == null) { publishRecordState(); postCommandMessage("No finished recording to download"); return@launch }
+            clearTraffic(p.label)
+            val r = benchController.download()
+            if (r !is CommandResult.Ok) { postCommandMessage(r.message); return@launch }
+            flow.onDownloadStarted(done.recBytes, System.currentTimeMillis())
+            publishRecordState()
+            while (flow.state is RecordFlow.State.Downloading) {
+                delay(200)
+                flow.tick(System.currentTimeMillis())
+                publishRecordState()
+            }
+            val fin = flow.state as? RecordFlow.State.Finished ?: return@launch
+            if (fin.result.records.isNotEmpty()) saveCsv(p.label, fin.result.records, "Recording_")
+            postCommandMessage(fin.result.summary)
+        }
+    }
+
+    /** 0C STOP: stops stream / armed / recording and discards a waiting recording. */
+    fun stopCapture() {
+        recordJob?.cancel()
+        viewModelScope.launch {
+            val r = benchController.stop()
+            if (r is CommandResult.Ok) {
+                _streaming.value = false
+                recordFlow?.onStop()
+                publishRecordState()
+            }
+            postCommandMessage(r.message)
+        }
+    }
+
+    private suspend fun saveCsv(protocol: String, records: List<ProtocolData>, prefix: String) {
+        val mode = appPreferences.getTranslationMode(protocol).first()
+        val translate: ((ByteArray) -> String)? = when (mode) {
+            TranslationMode.NORMAL -> null
+            TranslationMode.ASCII -> { b -> b.toAsciiString() }
+            TranslationMode.MODBUS -> { b -> translateModbus(b) }
+        }
+        val content = CsvExporter.export(protocol, records, translate, if (translate != null) mode.name else "")
+        val fileTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+        val fileName = prefix + filenameFormat.value
+            .replace("{protocol}", protocol.replace(" ", "_"))
+            .replace("{timestamp}", fileTimestamp) + ".csv"
+        saveToFile(fileName, content)
+    }
+
+    companion object {
+        const val RECORD_POLL_MS = 500L
+        val SIM_LOOP_FILES = setOf("can.txt", "uart.txt", "dio.txt", "i2c.txt", "spi.txt")
+    }
+
+
     override fun onCleared() {
         super.onCleared()
+        simLink.disconnect()
         if (!runInBackground.value) {
             bleManager.disconnect()
         }

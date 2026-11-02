@@ -67,15 +67,24 @@ object StatusPacketDecoder {
         }
     }
 
-    // Bit meanings, index = bit number (STATUS_TLV_PACKET_FORMAT.md "Error indicators").
+    // FPGA errors byte, V5 merged bits (V5_MCU_APP_SPEC.md M9). Index = bit number.
+    const val FPGA_ERR_LINK_FRAME = 0x01  // bad link frame: sync, length or CRC (was 01 + 02 + 04)
+    const val FPGA_ERR_RATE = 0x02        // RATE_ERR: SPI/I2C bus faster than the rate set in the app
+    const val FPGA_ERR_BUS_STUCK = 0x04   // line held low >= 10 ms (unplugged probe)
+    const val FPGA_ERR_CONTROL = 0x08     // bad control block or rejected ack
+    const val FPGA_ERR_DROPPED = 0x10     // FPGA dropped samples/records
+    const val FPGA_ERR_RESYNC = 0x20      // link resync or stream discontinuity
+    const val FPGA_ERR_CAPTURE = 0x40     // CAN error, UART framing/break/parity
+    const val FPGA_ERR_UNAVAILABLE = 0x80 // FPGA/link status unavailable
+
     private val FPGA_ERROR_NAMES = listOf(
-        "Bad SPI-link sync",
-        "Invalid SPI-link length",
-        "SPI-link CRC mismatch",
+        "Bad link frame (sync, length or CRC)",
+        "Bus is faster than the rate set in the app",
+        "Bus stuck low (probe unplugged?)",
         "Bad control block or rejected acknowledgement",
         "FPGA dropped samples/records",
         "Link resynchronization or stream discontinuity",
-        "Capture error (CAN error, UART framing error or break)",
+        "Capture error (CAN error, UART framing, break or parity)",
         "FPGA/link status unavailable"
     )
 

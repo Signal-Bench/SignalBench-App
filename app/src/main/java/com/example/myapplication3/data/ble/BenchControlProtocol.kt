@@ -29,6 +29,14 @@ object BenchControlProtocol {
     const val OP_GET_BAUD = 0x05
     const val OP_GET_STATUS = 0x06
     const val OP_POWER_OFF = 0x07
+    // V5 (V5_MCU_APP_SPEC.md M4)
+    const val OP_SET_SETTING = 0x08
+    const val OP_GET_SETTING = 0x09
+    const val OP_SET_TRIGGER = 0x0A
+    const val OP_ARM_RECORD = 0x0B
+    const val OP_STOP = 0x0C
+    const val OP_GET_CAPTURE_STATUS = 0x0D
+    const val OP_DOWNLOAD = 0x0E
 
     const val REPLY_FLAG = 0x80
     const val POWER_OFF_CONFIRM = 0xA5
@@ -55,6 +63,16 @@ object BenchControlProtocol {
     const val STATUS_LEN = 11
     const val BAUD_LEN = 4
     const val POWER_OFF_LEN = 1
+    const val SETTING_LEN = 4
+    const val CAPTURE_STATUS_LEN = 8
+
+    // Capture states (FPGA STATUS bits 2:0)
+    const val STATE_IDLE = 0
+    const val STATE_STREAMING = 1
+    const val STATE_ARMED = 2
+    const val STATE_RECORDING = 3
+    const val STATE_DONE = 4
+    const val STATE_DOWNLOADING = 5
 
     /** Reply status byte, with a message that can be shown to the user as-is. */
     enum class Status(val code: Int, val message: String) {
@@ -119,6 +137,32 @@ object BenchControlProtocol {
         val mcuErrors: Int
     )
 
+    /**
+     * GET_CAPTURE_STATUS (0D) reply data: the FPGA `STATUS` register and `REC_BYTES`.
+     * STATUS: bits 2:0 state · bit 3 RESTARTED · bit 4 RATE_ERR · bit 5 FRAME_ERR · bit 6 DROPPED ·
+     * bit 7 BUS_STUCK · bits 15:8 active protocol.
+     */
+    data class CaptureStatus(val status: Long, val recBytes: Long) {
+        val state: Int get() = (status and 0x07).toInt()
+        val restarted: Boolean get() = status and 0x08 != 0L
+        val rateError: Boolean get() = status and 0x10 != 0L
+        val frameError: Boolean get() = status and 0x20 != 0L
+        val dropped: Boolean get() = status and 0x40 != 0L
+        val busStuck: Boolean get() = status and 0x80 != 0L
+        val protocol: Int get() = ((status shr 8) and 0xFF).toInt()
+        val stateName: String get() = stateName(state)
+    }
+
+    fun stateName(state: Int): String = when (state) {
+        STATE_IDLE -> "idle"
+        STATE_STREAMING -> "streaming"
+        STATE_ARMED -> "armed"
+        STATE_RECORDING -> "recording"
+        STATE_DONE -> "done"
+        STATE_DOWNLOADING -> "downloading"
+        else -> "state $state"
+    }
+
     /** POWER_OFF reply data. */
     enum class PowerOffOutcome(val code: Int, val message: String) {
         TURNING_OFF(0, "Board is turning off"),
@@ -162,6 +206,36 @@ object BenchControlProtocol {
     fun encodeGetStatus(requestId: Int): ByteArray = command(OP_GET_STATUS, requestId)
 
     fun encodePowerOff(requestId: Int): ByteArray = command(OP_POWER_OFF, requestId, POWER_OFF_CONFIRM)
+
+    // ---- V5 encoders (M4). Fixed argument lengths; multi-byte values little-endian. ----
+
+    /** 08 SET_SETTING: [setting id = FPGA register address][value LE32]. */
+    fun encodeSetSetting(requestId: Int, settingId: Int, value: Long): ByteArray {
+        require(settingId in 0..0xFF) { "setting id $settingId" }
+        require(value in 0..0xFFFFFFFFL) { "value $value" }
+        return command(OP_SET_SETTING, requestId, settingId, *le32(value))
+    }
+
+    /** 09 GET_SETTING: [setting id]; reply data = value LE32. */
+    fun encodeGetSetting(requestId: Int, settingId: Int): ByteArray {
+        require(settingId in 0..0xFF) { "setting id $settingId" }
+        return command(OP_GET_SETTING, requestId, settingId)
+    }
+
+    /** 0A SET_TRIGGER: [TRIG_LEN (bits 2:0 length, bit 4 line)][TRIG LE32]; first SPI/UART wire byte = first TRIG byte. */
+    fun encodeSetTrigger(requestId: Int, trigLen: Int, trigValue: Long): ByteArray {
+        require(trigLen in 0..0xFF) { "trig_len $trigLen" }
+        require(trigValue in 0..0xFFFFFFFFL) { "trig $trigValue" }
+        return command(OP_SET_TRIGGER, requestId, trigLen, *le32(trigValue))
+    }
+
+    fun encodeArmRecord(requestId: Int): ByteArray = command(OP_ARM_RECORD, requestId)
+    fun encodeStop(requestId: Int): ByteArray = command(OP_STOP, requestId)
+    fun encodeGetCaptureStatus(requestId: Int): ByteArray = command(OP_GET_CAPTURE_STATUS, requestId)
+    fun encodeDownload(requestId: Int): ByteArray = command(OP_DOWNLOAD, requestId)
+
+    private fun le32(v: Long): IntArray =
+        intArrayOf((v and 0xFF).toInt(), ((v shr 8) and 0xFF).toInt(), ((v shr 16) and 0xFF).toInt(), ((v shr 24) and 0xFF).toInt())
 
     private fun command(opcode: Int, requestId: Int, vararg args: Int): ByteArray {
         require(requestId in 1..255) { "request_id must be 1..255 (0 is reserved), got $requestId" }
@@ -218,6 +292,12 @@ object BenchControlProtocol {
     }
 
     fun decodeBaud(data: ByteArray): Long? = if (data.size != BAUD_LEN) null else u32le(data, 0)
+
+    fun decodeSetting(data: ByteArray): Long? = if (data.size != SETTING_LEN) null else u32le(data, 0)
+
+    /** [STATUS LE32][REC_BYTES LE32]; longer replies are accepted (extra bytes ignored). */
+    fun decodeCaptureStatus(data: ByteArray): CaptureStatus? =
+        if (data.size < CAPTURE_STATUS_LEN) null else CaptureStatus(u32le(data, 0), u32le(data, 4))
 
     fun decodePowerOff(data: ByteArray): PowerOffOutcome? =
         if (data.size != POWER_OFF_LEN) null else PowerOffOutcome.fromCode(u8(data, 0))

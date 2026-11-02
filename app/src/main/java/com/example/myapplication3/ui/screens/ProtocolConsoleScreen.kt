@@ -42,6 +42,14 @@ import com.example.myapplication3.ui.components.SignalData
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
+import com.example.myapplication3.ui.components.BatteryChip
+import com.example.myapplication3.ui.components.FpgaErrorBanner
+import com.example.myapplication3.v5.Protocol
+import com.example.myapplication3.v5.RecordFlow
+import com.example.myapplication3.v5.StreamCutoff
+import com.example.myapplication3.v5.UartInterface
+import com.example.myapplication3.v5.UartSettings
+import androidx.compose.ui.platform.testTag
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -52,8 +60,17 @@ fun ProtocolConsoleScreen(
     viewModel: MainViewModel,
     traffic: List<ProtocolData>,
     logicSignals: List<SignalData> = emptyList(),
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenSetup: (() -> Unit)? = null,
+    graph: (@Composable () -> Unit)? = null
 ) {
+    val protocol = Protocol.fromLabel(title)
+    val battery by viewModel.batteryPercent.collectAsStateWithLifecycle()
+    val fpgaBits by viewModel.fpgaErrorBits.collectAsStateWithLifecycle()
+    val streaming by viewModel.streaming.collectAsStateWithLifecycle()
+    val allSettings by viewModel.settings.collectAsStateWithLifecycle()
+    val uartIface = allSettings.uart.iface
+    val commandMessage by viewModel.lastCommandMessage.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val dateFormat = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -87,6 +104,12 @@ fun ProtocolConsoleScreen(
             snackbarHostState.showSnackbar(message)
         }
     }
+    LaunchedEffect(commandMessage) {
+        commandMessage?.let {
+            viewModel.clearCommandMessage()
+            snackbarHostState.showSnackbar(it)
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -99,6 +122,7 @@ fun ProtocolConsoleScreen(
                     }
                 },
                 actions = {
+                    BatteryChip(battery)
                     IconButton(onClick = {
                         if (isPaused) {
                             isPaused = false
@@ -138,7 +162,7 @@ fun ProtocolConsoleScreen(
                             modifier = Modifier.scale(scale)
                         )
                     }
-                    IconButton(onClick = { showSettings = true }) {
+                    IconButton(onClick = { if (onOpenSetup != null) onOpenSetup() else showSettings = true }, modifier = Modifier.testTag("open_setup")) {
                         Icon(Icons.Default.Settings, contentDescription = "Protocol Settings")
                     }
                     IconButton(onClick = { viewModel.clearTraffic(title) }) {
@@ -158,6 +182,14 @@ fun ProtocolConsoleScreen(
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
+            if (protocol != null) {
+                FpgaErrorBanner(fpgaBits, streaming, !viewModel.isStreamMode(protocol))
+                CapturePanel(protocol, viewModel, isRecording, onOpenSetup)
+            }
+            if (graph != null && !isGraphMaximized) {
+                graph()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
             // Real-time Logic Graph Section
             if (displayLogicSignals.isNotEmpty()) {
                 val graphModifier = if (isGraphMaximized) {
@@ -193,7 +225,7 @@ fun ProtocolConsoleScreen(
                     }
                 } else {
                     Column {
-                        DataTableHeader(title)
+                        DataTableHeader(title, uartIface)
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -204,7 +236,7 @@ fun ProtocolConsoleScreen(
                                 key = { it.stableId },
                                 contentType = { it::class }
                             ) { item ->
-                                DataTableRow(item, dateFormat, translationMode, animationsEnabled)
+                                DataTableRow(item, dateFormat, translationMode, animationsEnabled, uartIface)
                             }
                         }
                     }
@@ -259,7 +291,7 @@ fun ProtocolSettingsDialog(
                     placeholder = { Text("e.g. DE AD BE EF") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Triggering will record 1KB of data and auto-save.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                Text("A match starts recording; it runs until you press Stop, then the CSV is saved.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
             }
         },
         confirmButton = {
@@ -275,13 +307,13 @@ fun ProtocolSettingsDialog(
 }
 
 @Composable
-fun DataTableHeader(protocol: String) {
+fun DataTableHeader(protocol: String, uartIface: UartInterface = UartInterface.RS232) {
     val columns = when (protocol) {
         "I2C" -> listOf("Timestamp", "Addr", "Op", "ACK", "Data")
-        "SPI" -> listOf("Timestamp", "CS", "Data")
+        "SPI" -> listOf("Timestamp", "MOSI", "MISO")
         "CAN" -> listOf("Timestamp", "ID", "DLC", "Data")
-        "UART" -> listOf("Timestamp", "Dir", "Data")
-        "Digital IO" -> listOf("Timestamp", "Pin", "State")
+        "UART" -> if (uartIface.lines == 2) listOf("Timestamp", "RX", "TX") else listOf("Timestamp", "RS-485", "Data")
+        "Digital IO" -> listOf("Timestamp", "Levels", "Edges")
         "Raw Data" -> listOf("#", "Timestamp", "Payload")
         else -> listOf("Timestamp", "Data")
     }
@@ -295,7 +327,7 @@ fun DataTableHeader(protocol: String) {
         columns.forEach { col ->
             Text(
                 text = col,
-                modifier = Modifier.weight(if (col == "Data" || col == "Payload" || col == "Timestamp") 2f else if (col == "#") 0.5f else 1f),
+                modifier = Modifier.weight(if (col in WIDE_COLUMNS) 2f else if (col == "#") 0.5f else 1f),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -305,9 +337,27 @@ fun DataTableHeader(protocol: String) {
     }
 }
 
+private val WIDE_COLUMNS = setOf("Data", "Payload", "Timestamp", "MOSI", "MISO", "RX", "TX", "Levels", "Edges")
+
+/** FPGA µs timestamp as seconds (shown instead of phone time when the record has one). */
+private fun fpgaTime(data: ProtocolData): Long? = when (data) {
+    is ProtocolData.CAN -> data.fpgaTimestamp
+    is ProtocolData.UART -> data.fpgaTimestampUs
+    is ProtocolData.I2C -> data.fpgaTimestampUs
+    is ProtocolData.SPI -> data.fpgaTimestampUs
+    is ProtocolData.Dio -> data.fpgaTimestampUs
+    else -> null
+}
+
+private fun dioBits(mask: Int): String = com.example.myapplication3.v5.DioSettings.CHANNEL_BITS
+    .filter { (mask shr it) and 1 == 1 }.joinToString(" ") { "IDC${it + 1}" }.ifEmpty { "-" }
+
 @Composable
-fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true) {
-    val timeStr = remember(data.timestamp) { dateFormat.format(Date(data.timestamp)) }
+fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true,
+                 uartIface: UartInterface = UartInterface.RS232) {
+    val timeStr = remember(data.timestamp) {
+        fpgaTime(data)?.let { "%.6f s".format(it / 1e6) } ?: dateFormat.format(Date(data.timestamp))
+    }
     
     var isVisible by remember { mutableStateOf(!animationsEnabled) }
     LaunchedEffect(animationsEnabled) {
@@ -341,23 +391,47 @@ fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: Transla
 
             when (data) {
                 is ProtocolData.I2C -> {
+                    val flags = listOfNotNull(if (data.repeatedStart) "Sr" else null, if (data.stopSeen) "P" else null,
+                        if (data.timeout) "TO" else null, if (data.dropped) "LOST" else null).joinToString(" ")
                     TableCell(if (data.address < 0) "--" else "0x%02X".format(data.address), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
-                    TableCell(data.operation, weight = 1f, color = if (data.operation == "Write") Color(0xFFFFA000) else Color(0xFF00ACC1))
-                    TableCell(if (data.ack) "ACK" else "NACK", weight = 1f, color = if (data.ack) Color(0xFF43A047) else Color(0xFFE53935))
-                    TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    TableCell(if (data.isRead) "Read" else "Write", weight = 1f, color = if (!data.isRead) Color(0xFFFFA000) else Color(0xFF00ACC1))
+                    val ackText = when {
+                        data.addressAck == false -> "NACK addr"
+                        data.dataAcks?.any { !it } == true -> "NACK@" + data.dataAcks.indexOfFirst { !it }
+                        else -> if (data.ack) "ACK" else "NACK"
+                    }
+                    TableCell(ackText, weight = 1f, color = if (ackText == "ACK") Color(0xFF43A047) else Color(0xFFE53935))
+                    TableCell(data.data.toHexString() + if (flags.isNotEmpty()) "  [$flags]" else "", weight = 2f, color = MaterialTheme.colorScheme.onSurface)
                 }
                 is ProtocolData.SPI -> {
-                    TableCell(data.csPin.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
-                    TableCell("MOSI: ${data.mosi.toHexString()}", weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    TableCell(data.mosi.toHexString(), weight = 2f, color = Color(0xFFFFA000))
+                    TableCell(data.miso.toHexString() + if (data.dropped) " [LOST]" else "", weight = 2f, color = Color(0xFF00ACC1))
                 }
                 is ProtocolData.CAN -> {
-                    TableCell("0x%X".format(data.id), weight = 1f, color = Color(0xFFFFA000))
+                    val flags = listOfNotNull(if (data.rtr) "RTR" else null, if (!data.crcOk) "CRC!" else null,
+                        if (data.errorCode != 0) "ERR${data.errorCode}" else null, if (data.dropped) "LOST" else null).joinToString(" ")
+                    TableCell(if (data.extended) "0x%08X x".format(data.id) else "0x%03X".format(data.id), weight = 1f, color = Color(0xFFFFA000))
                     TableCell(data.dlc.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
-                    TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    TableCell(data.data.toHexString() + if (flags.isNotEmpty()) "  [$flags]" else "", weight = 2f, color = MaterialTheme.colorScheme.onSurface)
                 }
                 is ProtocolData.UART -> {
-                    TableCell(data.direction, weight = 1f, color = if (data.direction == "TX") Color(0xFF43A047) else Color(0xFF1E88E5))
-                    TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    val flags = listOfNotNull(if (data.framingError) "FRAMING" else null, if (data.breakDetected) "BREAK" else null,
+                        if (data.parityError) "PARITY" else null, if (data.dropped) "LOST" else null).joinToString(" ")
+                    val text = data.data.toHexString() + if (flags.isNotEmpty()) "  [$flags]" else ""
+                    val errColor = if (flags.isNotEmpty()) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurface
+                    if (uartIface.lines == 2) {
+                        // Two lanes: RX left, TX right (A2: display according to the interface).
+                        TableCell(if (data.line != 1) text else "", weight = 2f, color = if (flags.isNotEmpty()) errColor else Color(0xFF1E88E5))
+                        TableCell(if (data.line == 1) text else "", weight = 2f, color = if (flags.isNotEmpty()) errColor else Color(0xFF43A047))
+                    } else {
+                        TableCell("RS-485", weight = 2f, color = Color(0xFF1E88E5))
+                        TableCell(text, weight = 2f, color = errColor)
+                    }
+                }
+                is ProtocolData.Dio -> {
+                    TableCell(com.example.myapplication3.v5.DioSettings.CHANNEL_BITS.joinToString("") { if (data.level(it)) "1" else "0" } + " (1,3-8)",
+                        weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    TableCell(if (data.isSnapshot) "snapshot" else dioBits(data.edgeMask), weight = 2f, color = Color(0xFF43A047))
                 }
                 is ProtocolData.DigitalIO -> {
                     TableCell(data.pin.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
@@ -408,4 +482,59 @@ fun RowScope.TableCell(text: String, weight: Float, color: Color) {
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,
     )
+}
+
+/**
+ * A3/A4 capture panel: line summary, stream vs record mode with its reason and capacity, the
+ * trigger, and the controls for that mode (stream start/stop; or arm / stop / download).
+ */
+@Composable
+fun CapturePanel(protocol: Protocol, viewModel: MainViewModel, appRecording: Boolean, onOpenSetup: (() -> Unit)?) {
+    val all by viewModel.settings.collectAsStateWithLifecycle()
+    val triggers by viewModel.triggers.collectAsStateWithLifecycle()
+    val streaming by viewModel.streaming.collectAsStateWithLifecycle()
+    val recState by viewModel.recordState.collectAsStateWithLifecycle()
+    val recText by viewModel.recordStatusText.collectAsStateWithLifecycle()
+    val settings = all.forProtocol(protocol)
+    val estimate = StreamCutoff.estimate(settings)
+    val trigger = triggers[protocol] ?: com.example.myapplication3.v5.TriggerConfig.None
+    val summary = when (val st = settings) {
+        is UartSettings -> "${st.iface.label} · ${"%,d".format(st.baud)} ${st.formatName}"
+        is com.example.myapplication3.v5.CanSettings -> "Classic CAN · ${if (st.bitrate >= 1_000_000) "1M" else "${st.bitrate / 1000}k"} · SP 75 %"
+        is com.example.myapplication3.v5.SpiSettings -> "Mode ${st.mode} · ${if (st.lsbFirst) "LSB" else "MSB"} first · CS active ${if (st.csActiveHigh) "high" else "low"} · ${hz(st.clockHz)}"
+        is com.example.myapplication3.v5.I2cSettings -> "I2C · ${hz(st.clockHz)}"
+        else -> "7 channels (IDC1, IDC3–IDC8) · IDC2 unavailable"
+    }
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), modifier = Modifier.fillMaxWidth().testTag("capture_panel")) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(summary, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (onOpenSetup != null) TextButton(onClick = onOpenSetup, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Setup") }
+            }
+            Text("Trigger: " + trigger.describe(protocol, all.uart.iface), style = MaterialTheme.typography.bodySmall)
+            if (estimate.streamAllowed) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (if (streaming) "Streaming live" else "Stream paused") +
+                            if (appRecording) " · recording (app)" else if (trigger != com.example.myapplication3.v5.TriggerConfig.None) " · waiting for trigger" else "",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f)
+                    )
+                    if (streaming) OutlinedButton(onClick = { viewModel.stopStream() }, modifier = Modifier.testTag("stream_stop")) { Text("Stop stream") }
+                    else Button(onClick = { viewModel.startStream() }, modifier = Modifier.testTag("stream_start")) { Text("Stream") }
+                }
+            } else {
+                estimate.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
+                Text(StreamCutoff.recordCapacity(settings).text, style = MaterialTheme.typography.bodySmall)
+                Text("Board: $recText", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("record_status"))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val busy = recState is RecordFlow.State.Armed || recState is RecordFlow.State.Recording
+                    Button(onClick = { viewModel.armRecording() }, enabled = !busy && recState !is RecordFlow.State.Downloading,
+                        modifier = Modifier.testTag("arm")) { Text("Arm record") }
+                    OutlinedButton(onClick = { viewModel.stopCapture() }, modifier = Modifier.testTag("stop")) { Text("Stop") }
+                    Button(onClick = { viewModel.downloadRecording() }, enabled = recState is RecordFlow.State.Done,
+                        modifier = Modifier.testTag("download")) { Text("Download") }
+                }
+            }
+        }
+    }
 }

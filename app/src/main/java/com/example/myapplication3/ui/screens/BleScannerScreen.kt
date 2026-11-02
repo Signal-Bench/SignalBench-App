@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.myapplication3.data.model.BleDevice
 import com.example.myapplication3.ui.MainViewModel
+import androidx.compose.ui.platform.testTag
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,6 +91,21 @@ fun BleScannerScreen(
         ) {
             if (connectionState != BluetoothProfile.STATE_DISCONNECTED) {
                 ConnectionStatusCard(connectionState, viewModel::disconnect)
+            }
+            // Debug builds only: a simulated board (replays v5-vectors) for the emulator.
+            if (viewModel.simulatorAvailable && connectionState == BluetoothProfile.STATE_DISCONNECTED) {
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clickable { viewModel.connectSimulated() }
+                        .testTag("connect_simulated"),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Text("SignalBench (simulated)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Debug build: mock board with recorded/generated data. Tap to connect.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
 
             if (scannedDevices.isEmpty() && !isScanning) {

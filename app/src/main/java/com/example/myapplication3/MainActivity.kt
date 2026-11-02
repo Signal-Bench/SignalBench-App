@@ -28,6 +28,9 @@ import com.example.myapplication3.ui.screens.DashboardScreen
 import com.example.myapplication3.ui.screens.ProtocolConsoleScreen
 import com.example.myapplication3.ui.screens.SettingsScreen
 import com.example.myapplication3.ui.screens.SplashScreen
+import com.example.myapplication3.ui.screens.ProtocolSetupScreen
+import com.example.myapplication3.ui.components.DioTimeGraph
+import com.example.myapplication3.v5.Protocol
 import com.example.myapplication3.ui.theme.MyApplication3Theme
 
 class MainActivity : ComponentActivity() {
@@ -132,6 +135,11 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
         composable(Screen.Settings.route) {
             SettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
         }
+        composable(Screen.Setup.route) { entry ->
+            val code = entry.arguments?.getString("protocol")?.toIntOrNull() ?: 0
+            val protocol = Protocol.fromCode(code) ?: Protocol.UART
+            ProtocolSetupScreen(protocol = protocol, viewModel = viewModel, onBack = { navController.popBackStack() })
+        }
         composable(Screen.I2C.route) {
             val traffic by viewModel.i2cTraffic.collectAsStateWithLifecycle()
             val sclStates by viewModel.i2cSclStates.collectAsStateWithLifecycle()
@@ -145,7 +153,8 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                     SignalData("SCL", signalColors["cyan"]!!, sclStates),
                     SignalData("SDA", signalColors["yellow"]!!, sdaStates)
                 ),
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenSetup = { navController.navigate(Screen.Setup.of(0)) }
             )
         }
         composable(Screen.SPI.route) {
@@ -163,23 +172,22 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                     SignalData("MOSI", signalColors["yellow"]!!, mosiStates),
                     SignalData("MISO", signalColors["purple"]!!, misoStates)
                 ),
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenSetup = { navController.navigate(Screen.Setup.of(1)) }
             )
         }
         composable(Screen.DigitalIO.route) {
             val traffic by viewModel.digitalIoTraffic.collectAsStateWithLifecycle()
-            val dioStates by viewModel.dioStates.collectAsStateWithLifecycle()
-            
-            val signals = dioStates.map { (pin, states) ->
-                SignalData("D$pin", signalColors["green"]!!, states)
-            }
+            val dioPoints by viewModel.dioPoints.collectAsStateWithLifecycle()
 
+            // A6: 7 channels against the FPGA time axis.
             ProtocolConsoleScreen(
                 title = "Digital IO",
                 viewModel = viewModel,
                 traffic = traffic,
-                logicSignals = signals,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenSetup = { navController.navigate(Screen.Setup.of(2)) },
+                graph = { DioTimeGraph(dioPoints) }
             )
         }
         composable(Screen.CAN.route) {
@@ -188,7 +196,8 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                 title = "CAN",
                 viewModel = viewModel,
                 traffic = traffic,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenSetup = { navController.navigate(Screen.Setup.of(3)) }
             )
         }
         composable(Screen.UART.route) {
@@ -197,7 +206,8 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                 title = "UART",
                 viewModel = viewModel,
                 traffic = traffic,
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenSetup = { navController.navigate(Screen.Setup.of(4)) }
             )
         }
         composable(Screen.RawData.route) {
