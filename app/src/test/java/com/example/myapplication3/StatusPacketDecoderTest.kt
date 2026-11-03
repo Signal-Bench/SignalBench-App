@@ -122,14 +122,29 @@ class StatusPacketDecoderTest {
     }
 
     @Test
-    fun `DIO values are one sample per byte, PROBE2 on bit 1`() {
-        val f = StatusPacketDecoder.toSbFrame(hex("62 00 00 02 03  02 00 02"), now = 5L)!!
+    fun `DIO values are one sample per byte, all probes mapped`() {
+        // payload = 03, 00, FF
+        val f = StatusPacketDecoder.toSbFrame(hex("62 00 00 02 03  03 00 FF"), now = 5L)!!
         assertEquals(SbFrameDecoder.TRANSPORT_DIO, f.transport)
         val d = f.items.map { it as ProtocolData.DigitalIO }
-        assertEquals(listOf(2, 2, 2), d.map { it.pin })
-        assertEquals(listOf(true, false, true), d.map { it.state })
+        
+        // Byte 0x03 maps to PROBE1 (0x01) and PROBE2 (0x02) being HIGH, rest LOW.
+        // Byte 0x00 maps to all 8 probes being LOW.
+        // Byte 0xFF maps to all 8 probes being HIGH.
+        assertEquals(24, d.size)
+        // Check a few:
+        val firstSample = d.take(8)
+        assertEquals(listOf(1, 2, 3, 4, 5, 6, 7, 8), firstSample.map { it.pin })
+        assertEquals(listOf(true, true, false, false, false, false, false, false), firstSample.map { it.state })
+        
+        val secondSample = d.drop(8).take(8)
+        assertEquals(listOf(false, false, false, false, false, false, false, false), secondSample.map { it.state })
+        
+        val thirdSample = d.drop(16)
+        assertEquals(listOf(true, true, true, true, true, true, true, true), thirdSample.map { it.state })
+        
         // A single-sample packet (what board 2 sends every 100 ms) is not "Unknown" any more.
-        assertEquals(1, StatusPacketDecoder.toSbFrame(hex("62 00 00 02 01 00"))!!.items.size)
+        assertEquals(8, StatusPacketDecoder.toSbFrame(hex("62 00 00 02 01 00"))!!.items.size)
         assertTrue(StatusPacketDecoder.toSbFrame(hex("62 00 00 02 00"))!!.items.isEmpty())
     }
 

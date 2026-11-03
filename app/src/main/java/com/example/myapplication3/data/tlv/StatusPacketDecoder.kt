@@ -32,9 +32,17 @@ object StatusPacketDecoder {
     const val TRANSPORT_NONE = 0xFF // no protocol selected yet; payload is opaque
     const val MCU_NO_PROTOCOL = 0xFF // whole-byte MCU error code, not eight error bits
 
-    // DIO payload: one byte per sample, one bit per probe. The current board adapter only sends
-    // P1.10 (PROBE2) as bit 1 (firmware STATUS_TLV_PACKET_FORMAT.md, "Other payloads").
-    private val DIO_PROBE_BITS = mapOf(2 to 0x02)  // probe number -> bit mask
+    // DIO payload: one byte per sample, one bit per probe.
+    private val DIO_PROBE_BITS = mapOf(
+        1 to 0x01, // PROBE1
+        2 to 0x02, // PROBE2
+        3 to 0x04, // PROBE3
+        4 to 0x08, // PROBE4
+        5 to 0x10, // PROBE5
+        6 to 0x20, // PROBE6
+        7 to 0x40, // PROBE7
+        8 to 0x80  // PROBE8
+    )
 
     data class Packet(
         val batteryPercent: Int?,   // null when the board sends 0xFF (gauge unavailable)
