@@ -60,7 +60,8 @@ sealed class ProtocolData {
     data class DigitalIO(
         val pin: Int,
         val state: Boolean, // true = High, false = Low
-        override val timestamp: Long = System.currentTimeMillis()
+        override val timestamp: Long = System.currentTimeMillis(),
+        val fpgaTimestampUs: Long? = null // V5: board µs time of the DIO group this pin came from
     ) : ProtocolData()
 
     data class CAN(

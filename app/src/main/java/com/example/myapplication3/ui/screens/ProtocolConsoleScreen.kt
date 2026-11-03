@@ -48,6 +48,7 @@ import com.example.myapplication3.ui.components.SignalData
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
+import com.example.myapplication3.v5.BoardClock
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -433,7 +434,7 @@ private fun withProblem(data: String, problem: String?): String =
 
 @Composable
 fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true) {
-    val timeStr = remember(data.timestamp) { dateFormat.format(Date(data.timestamp)) }
+    val timeStr = remember(data) { BoardClock.timeText(data, dateFormat) }
     
     var isVisible by remember { mutableStateOf(!animationsEnabled) }
     LaunchedEffect(animationsEnabled) {

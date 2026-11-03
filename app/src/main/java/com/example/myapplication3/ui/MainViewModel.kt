@@ -32,6 +32,7 @@ import com.example.myapplication3.util.translateModbus
 import com.example.myapplication3.BuildConfig
 import com.example.myapplication3.v5.AllSettings
 import com.example.myapplication3.v5.AppTriggerMatcher
+import com.example.myapplication3.v5.BoardClock
 import com.example.myapplication3.v5.DioSettings
 import com.example.myapplication3.v5.Protocol
 import com.example.myapplication3.v5.ProtocolSettings
@@ -248,6 +249,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val streaming: StateFlow<Boolean> = _streaming
 
     private var recordFlow: RecordFlow? = null
+    // Board µs timestamps (sent while streaming too) -> phone clock for the table and CSV.
+    private val boardClock = BoardClock()
     private val _recordState = MutableStateFlow<RecordFlow.State>(RecordFlow.State.Idle)
     val recordState: StateFlow<RecordFlow.State> = _recordState
     private val _recordStatusText = MutableStateFlow("Idle")
@@ -305,6 +308,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .filter { it == BluetoothProfile.STATE_DISCONNECTED }
             .onEach {
                 _fpgaErrorBits.value = 0
+                boardClock.reset()
                 recordJob?.cancel()
                 recordFlow?.reset()
                 _recordState.value = RecordFlow.State.Idle
@@ -383,7 +387,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     publishRecordState()
                 }
             }
-            v5.records.flatMap { forDisplay(it) }.forEach { handleProtocolData(it) }
+            val now = System.currentTimeMillis()
+            v5.records.map { boardClock.stamp(it, now) }.flatMap { forDisplay(it) }.forEach { handleProtocolData(it) }
             return
         }
 
@@ -391,7 +396,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // notification, so it is decoded per notification with no accumulator.
         if (SbFrameDecoder.isSbFrame(data)) {
             val frame = SbFrameDecoder.decode(data) ?: return // corrupt/truncated: drop whole frame
-            frame.items.forEach { handleProtocolData(it) }
+            val now = System.currentTimeMillis()
+            frame.items.forEach { handleProtocolData(boardClock.stamp(it, now)) }
             // Transports this decoder doesn't model (I2C/SPI/DIO) keep the existing TLV mapping.
             frame.otherTlvs.forEach { tlv ->
                 handleProtocolData(TlvDecoder.parseProtocolData(TlvPacket(tlv.type, tlv.value.size, tlv.value)))
@@ -515,7 +521,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             allPins.forEach { pin -> content.append(",Pin $pin") }
             content.append("\n")
             
-            val grouped = dioBuffer.groupBy { dateFormat.format(Date(it.timestamp)) }
+            val grouped = dioBuffer.groupBy { BoardClock.timeText(it, dateFormat) }
             val currentState = mutableMapOf<Int, Boolean>()
             
             grouped.forEach { (time, entries) ->
@@ -537,7 +543,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             
             buffer.forEach { data ->
-                val time = dateFormat.format(Date(data.timestamp))
+                val time = BoardClock.timeText(data, dateFormat)
                 content.append("$time,$protocol,")
                 when(data) {
                     is ProtocolData.I2C -> {
@@ -786,6 +792,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (_selectedProtocol.value != p) {
             recordJob?.cancel()
             _selectedProtocol.value = p
+            boardClock.reset()
             recordFlow = RecordFlow(p)
             _recordState.value = RecordFlow.State.Idle
             _recordStatusText.value = "Idle"
@@ -948,6 +955,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         appMatchers.remove(p)
         if (_selectedProtocol.value != p) return
         clearTraffic(p.label)
+        boardClock.reset()
         if (recordFlow?.onSettingsChanged() == true) {
             recordJob?.cancel()
             publishRecordState()
@@ -1056,7 +1064,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** A downloaded recording goes through the same CSV export as an app recording. */
     private suspend fun saveRecording(protocol: String, records: List<ProtocolData>) {
-        recordingBuffers[protocol] = records.flatMap { forDisplay(it) }.toMutableList()
+        // Times follow the board's spacing, pinned to when the download started.
+        val clock = BoardClock()
+        val now = System.currentTimeMillis()
+        recordingBuffers[protocol] = records.map { clock.stamp(it, now) }.flatMap { forDisplay(it) }.toMutableList()
         exportData(protocol)
     }
 
@@ -1066,7 +1077,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun forDisplay(data: ProtocolData): List<ProtocolData> = when (data) {
         is ProtocolData.Dio -> DioSettings.CHANNEL_BITS.map { bit ->
-            ProtocolData.DigitalIO(pin = bit + 1, state = data.level(bit), timestamp = data.timestamp)
+            ProtocolData.DigitalIO(pin = bit + 1, state = data.level(bit), timestamp = data.timestamp,
+                fpgaTimestampUs = data.fpgaTimestampUs)
         }
         else -> listOf(data)
     }
