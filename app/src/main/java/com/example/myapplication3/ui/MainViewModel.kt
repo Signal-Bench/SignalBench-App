@@ -424,42 +424,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.getDefault())
         val fileTimestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(now)
         
-        val content = StringBuilder("Timestamp,Protocol,Details,TranslationMode,TranslatedData\n")
+        val content = StringBuilder()
         
-        buffer.forEach { data ->
-            val time = dateFormat.format(Date(data.timestamp))
-            content.append("$time,$protocol,")
-            when(data) {
-                is ProtocolData.I2C -> content.append("\"Addr=${if (data.address < 0) "--" else "0x%02X".format(data.address)}, Op=${data.operation}, Data=${data.data.toHexString()}\"")
-                is ProtocolData.SPI -> content.append("\"MOSI=${data.mosi.toHexString()}, MISO=${data.miso.toHexString()}\"")
-                is ProtocolData.UART -> content.append("\"Dir=${data.direction}, Data=${data.data.toHexString()}\"")
-                is ProtocolData.Raw -> content.append("\"${data.data.toHexString()}\"")
-                else -> content.append("\"$data\"")
-            }
-
-            if (translationMode != TranslationMode.NORMAL) {
-                val rawData = when(data) {
-                    is ProtocolData.I2C -> data.data
-                    is ProtocolData.SPI -> data.mosi
-                    is ProtocolData.CAN -> data.data
-                    is ProtocolData.UART -> data.data
-                    is ProtocolData.Raw -> data.data
-                    else -> byteArrayOf()
+        if (protocol == "Digital IO") {
+            val dioBuffer = buffer.filterIsInstance<ProtocolData.DigitalIO>()
+            val allPins = dioBuffer.map { it.pin }.distinct().sorted()
+            content.append("Timestamp,Protocol")
+            allPins.forEach { pin -> content.append(",Pin $pin") }
+            content.append("\n")
+            
+            val grouped = dioBuffer.groupBy { dateFormat.format(Date(it.timestamp)) }
+            val currentState = mutableMapOf<Int, Boolean>()
+            
+            grouped.forEach { (time, entries) ->
+                entries.forEach { currentState[it.pin] = it.state }
+                content.append("$time,$protocol")
+                allPins.forEach { pin ->
+                    val stateStr = currentState[pin]?.let { if (it) "High" else "Low" } ?: ""
+                    content.append(",$stateStr")
                 }
-                if (rawData.isNotEmpty()) {
-                    val translated = if (translationMode == TranslationMode.ASCII) {
-                        rawData.toAsciiString()
-                    } else {
-                        translateModbus(rawData)
+                content.append("\n")
+            }
+        } else {
+            when (protocol) {
+                "UART" -> content.append("Timestamp,Protocol,Direction,Data,TranslationMode,TranslatedData\n")
+                "CAN" -> content.append("Timestamp,Protocol,ID,DLC,Data,TranslationMode,TranslatedData\n")
+                "I2C" -> content.append("Timestamp,Protocol,Address,Operation,Data,TranslationMode,TranslatedData\n")
+                "SPI" -> content.append("Timestamp,Protocol,MOSI,MISO,TranslationMode,TranslatedData\n")
+                else -> content.append("Timestamp,Protocol,Details,TranslationMode,TranslatedData\n")
+            }
+            
+            buffer.forEach { data ->
+                val time = dateFormat.format(Date(data.timestamp))
+                content.append("$time,$protocol,")
+                when(data) {
+                    is ProtocolData.I2C -> {
+                        val addrStr = if (data.address < 0) "--" else "0x%02X".format(data.address)
+                        content.append("$addrStr,${data.operation},\"${data.data.toHexString()}\"")
                     }
-                    content.append(",$translationMode,\"$translated\"")
+                    is ProtocolData.SPI -> {
+                        content.append("\"${data.mosi.toHexString()}\",\"${data.miso.toHexString()}\"")
+                    }
+                    is ProtocolData.UART -> {
+                        content.append("${data.direction},\"${data.data.toHexString()}\"")
+                    }
+                    is ProtocolData.CAN -> {
+                        content.append("0x%X,${data.dlc},\"${data.data.toHexString()}\"".format(data.id))
+                    }
+                    is ProtocolData.Raw -> {
+                        content.append("\"${data.data.toHexString()}\"")
+                    }
+                    else -> content.append("\"$data\"")
+                }
+
+                if (translationMode != TranslationMode.NORMAL) {
+                    val rawData = when(data) {
+                        is ProtocolData.I2C -> data.data
+                        is ProtocolData.SPI -> data.mosi
+                        is ProtocolData.CAN -> data.data
+                        is ProtocolData.UART -> data.data
+                        is ProtocolData.Raw -> data.data
+                        else -> byteArrayOf()
+                    }
+                    if (rawData.isNotEmpty()) {
+                        val translated = if (translationMode == TranslationMode.ASCII) {
+                            rawData.toAsciiString()
+                        } else {
+                            translateModbus(rawData)
+                        }
+                        content.append(",$translationMode,\"$translated\"")
+                    } else {
+                        content.append(",,")
+                    }
                 } else {
                     content.append(",,")
                 }
-            } else {
-                content.append(",,")
+                content.append("\n")
             }
-            content.append("\n")
         }
 
         val fileName = filenameFormat.value
