@@ -37,8 +37,25 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true // BuildConfig.DEBUG gates the simulated board
     }
+
+    // Debug APK replays ~/Documents/capstone/v5-vectors/mcu when the MCU has written .txt files.
+    // A File, not a Provider: AGP 9 rejects Provider instances on the SourceSet API.
+    sourceSets.getByName("debug").assets.srcDir(
+        layout.buildDirectory.dir("generated/v5VectorAssets").get().asFile
+    )
 }
+
+val syncV5Vectors = tasks.register<Sync>("syncV5Vectors") {
+    description = "Copy v5-vectors/mcu/*.txt into debug assets when that folder has files."
+    from(rootProject.layout.projectDirectory.dir("../v5-vectors/mcu")) {
+        include("*.txt")
+    }
+    into(layout.buildDirectory.dir("generated/v5VectorAssets/v5-vectors/mcu"))
+}
+tasks.named("preBuild").configure { dependsOn(syncV5Vectors) }
+
 
 dependencies {
     implementation(libs.androidx.core.ktx)

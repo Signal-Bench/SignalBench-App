@@ -91,6 +91,44 @@ class BenchController(
             BenchControlProtocol.decodeBaud(data)?.let { CommandResult.Ok(it, "UART $channel is $it baud") }
         }
 
+    // ---- V5 (M4) ----
+
+    /** 08: write one FPGA settings register (id = register address, see v5.Reg). */
+    suspend fun setSetting(settingId: Int, value: Long): CommandResult<Unit> =
+        request(BenchControlProtocol.OP_SET_SETTING, { BenchControlProtocol.encodeSetSetting(it, settingId, value) }) { data ->
+            if (data.isEmpty()) CommandResult.Ok(Unit, "Setting 0x%02X = %d".format(settingId, value)) else null
+        }
+
+    suspend fun getSetting(settingId: Int): CommandResult<Long> =
+        request(BenchControlProtocol.OP_GET_SETTING, { BenchControlProtocol.encodeGetSetting(it, settingId) }) { data ->
+            BenchControlProtocol.decodeSetting(data)?.let { CommandResult.Ok(it, "Setting 0x%02X is %d".format(settingId, it)) }
+        }
+
+    suspend fun setTrigger(trigLen: Int, trigValue: Long): CommandResult<Unit> =
+        request(BenchControlProtocol.OP_SET_TRIGGER, { BenchControlProtocol.encodeSetTrigger(it, trigLen, trigValue) }) { data ->
+            if (data.isEmpty()) CommandResult.Ok(Unit, "Trigger set") else null
+        }
+
+    suspend fun armRecord(): CommandResult<Unit> =
+        request(BenchControlProtocol.OP_ARM_RECORD, { BenchControlProtocol.encodeArmRecord(it) }) { data ->
+            if (data.isEmpty()) CommandResult.Ok(Unit, "Armed: waiting for the trigger") else null
+        }
+
+    suspend fun stop(): CommandResult<Unit> =
+        request(BenchControlProtocol.OP_STOP, { BenchControlProtocol.encodeStop(it) }) { data ->
+            if (data.isEmpty()) CommandResult.Ok(Unit, "Stopped") else null
+        }
+
+    suspend fun getCaptureStatus(): CommandResult<BenchControlProtocol.CaptureStatus> =
+        request(BenchControlProtocol.OP_GET_CAPTURE_STATUS, { BenchControlProtocol.encodeGetCaptureStatus(it) }) { data ->
+            BenchControlProtocol.decodeCaptureStatus(data)?.let { CommandResult.Ok(it, "Capture ${it.stateName}") }
+        }
+
+    suspend fun download(): CommandResult<Unit> =
+        request(BenchControlProtocol.OP_DOWNLOAD, { BenchControlProtocol.encodeDownload(it) }) { data ->
+            if (data.isEmpty()) CommandResult.Ok(Unit, "Downloading the recording") else null
+        }
+
     /**
      * Same as a short press of the power button. On battery the BLE link drops 1-2 s after an
      * Ok(TURNING_OFF); that disconnect is expected, not an error.

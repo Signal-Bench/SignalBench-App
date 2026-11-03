@@ -368,8 +368,8 @@ fun ProtocolSettingsDialog(
 @Composable
 fun DataTableHeader(protocol: String) {
     val columns = when (protocol) {
-        "I2C" -> listOf("Timestamp", "Addr", "Op", "ACK", "Data")
-        "SPI" -> listOf("Timestamp", "CS", "Data")
+        "I2C" -> listOf("Timestamp", "Addr", "Op", "Status", "Data")
+        "SPI" -> listOf("Timestamp", "MOSI", "MISO")
         "CAN" -> listOf("Timestamp", "ID", "DLC", "Data")
         "UART" -> listOf("Timestamp", "Dir", "Data")
         "Digital IO" -> listOf("Timestamp", "Pin", "State")
@@ -386,7 +386,7 @@ fun DataTableHeader(protocol: String) {
         columns.forEach { col ->
             Text(
                 text = col,
-                modifier = Modifier.weight(if (col == "Data" || col == "Payload" || col == "Timestamp") 2f else if (col == "#") 0.5f else 1f),
+                modifier = Modifier.weight(if (col in WIDE_COLUMNS) 2f else if (col == "#") 0.5f else 1f),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -395,6 +395,41 @@ fun DataTableHeader(protocol: String) {
         }
     }
 }
+
+private val WIDE_COLUMNS = setOf("Data", "Payload", "Timestamp", "MOSI", "MISO")
+
+private val ERROR_RED = Color(0xFFE53935)
+
+/** Plain-words result of an I2C transaction. A NACK on the last byte of a read is normal. */
+private fun i2cStatus(d: ProtocolData.I2C): String = when {
+    d.addressAck == false -> "No reply"
+    d.timeout -> "Timed out"
+    !d.isRead && d.dataAcks?.any { !it } == true -> "Refused"
+    d.addressAck == null && !d.ack -> "NACK"
+    d.dropped -> "Data lost"
+    else -> "OK"
+}
+
+private fun canProblem(d: ProtocolData.CAN): String? = when {
+    !d.crcOk || d.errorCode == 2 -> "Bad CRC"
+    d.errorCode == 4 || !d.ackOk -> "Not acknowledged"
+    d.errorCode == 6 -> "Bus stuck"
+    d.errorCode != 0 -> "Bus error"
+    d.dropped -> "Data lost"
+    else -> null
+}
+
+private fun uartProblem(d: ProtocolData.UART): String? = when {
+    d.breakDetected -> "Break"
+    d.framingError -> "Framing error"
+    d.parityError -> "Parity error"
+    d.dropped -> "Data lost"
+    else -> null
+}
+
+/** Data text with an optional problem after it, e.g. "48 65 · Parity error". */
+private fun withProblem(data: String, problem: String?): String =
+    if (problem == null) data else if (data.isEmpty()) problem else "$data · $problem"
 
 @Composable
 fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true) {
@@ -434,21 +469,27 @@ fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: Transla
                 is ProtocolData.I2C -> {
                     TableCell(if (data.address < 0) "--" else "0x%02X".format(data.address), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
                     TableCell(data.operation, weight = 1f, color = if (data.operation == "Write") Color(0xFFFFA000) else Color(0xFF00ACC1))
-                    TableCell(if (data.ack) "ACK" else "NACK", weight = 1f, color = if (data.ack) Color(0xFF43A047) else Color(0xFFE53935))
+                    val status = i2cStatus(data)
+                    TableCell(status, weight = 1f, color = if (status == "OK") Color(0xFF43A047) else ERROR_RED)
                     TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
                 }
                 is ProtocolData.SPI -> {
-                    TableCell(data.csPin.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
-                    TableCell("MOSI: ${data.mosi.toHexString()}", weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    TableCell(data.mosi.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    TableCell(withProblem(data.miso.toHexString(), if (data.dropped) "Data lost" else null), weight = 2f,
+                        color = if (data.dropped) ERROR_RED else MaterialTheme.colorScheme.onSurface)
                 }
                 is ProtocolData.CAN -> {
-                    TableCell("0x%X".format(data.id), weight = 1f, color = Color(0xFFFFA000))
+                    TableCell(if (data.extended) "0x%08X".format(data.id) else "0x%03X".format(data.id), weight = 1f, color = Color(0xFFFFA000))
                     TableCell(data.dlc.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
-                    TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    val problem = canProblem(data)
+                    TableCell(withProblem(if (data.rtr) "Remote request" else data.data.toHexString(), problem), weight = 2f,
+                        color = if (problem != null) ERROR_RED else MaterialTheme.colorScheme.onSurface)
                 }
                 is ProtocolData.UART -> {
                     TableCell(data.direction, weight = 1f, color = if (data.direction == "TX") Color(0xFF43A047) else Color(0xFF1E88E5))
-                    TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
+                    val problem = uartProblem(data)
+                    TableCell(withProblem(data.data.toHexString(), problem), weight = 2f,
+                        color = if (problem != null) ERROR_RED else MaterialTheme.colorScheme.onSurface)
                 }
                 is ProtocolData.DigitalIO -> {
                     TableCell(data.pin.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)

@@ -33,7 +33,8 @@ class StatusPacketDecoderTest {
         val p = StatusPacketDecoder.decode(hex("FF 41 FF 03 00"))!!
         assertNull(p.batteryPercent)
         assertEquals(
-            listOf("Bad SPI-link sync", "Capture error (CAN error, UART framing error or break)"),
+            // V5 merged bits (M9): 01 = bad link frame, 40 = capture error
+            listOf("Bad link frame (sync, length or CRC)", "Capture error (CAN error, UART framing, break or parity)"),
             p.fpgaErrors
         )
         assertEquals(listOf("No protocol selected"), p.mcuErrors)
