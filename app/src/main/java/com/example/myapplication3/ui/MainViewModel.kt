@@ -26,6 +26,7 @@ import com.example.myapplication3.data.tlv.StatusPacketDecoder
 import com.example.myapplication3.data.tlv.TlvDecoder
 import com.example.myapplication3.data.tlv.TlvPacket
 import com.example.myapplication3.service.BackgroundBleService
+import com.example.myapplication3.util.statusText
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
@@ -534,10 +535,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 content.append("\n")
             }
         } else {
+            // RS-232 and TTL have separate RX and TX lines; RS-485 has one.
+            val uartSplit = _settings.value.uart.iface.hasLinePicker
             when (protocol) {
-                "UART" -> content.append("Timestamp,Protocol,Direction,Data,TranslationMode,TranslatedData\n")
+                "UART" -> content.append(
+                    if (uartSplit) "Timestamp,Protocol,RX,TX,TranslationMode,TranslatedData\n"
+                    else "Timestamp,Protocol,Direction,Data,TranslationMode,TranslatedData\n"
+                )
                 "CAN" -> content.append("Timestamp,Protocol,ID,DLC,Data,TranslationMode,TranslatedData\n")
-                "I2C" -> content.append("Timestamp,Protocol,Address,Operation,Data,TranslationMode,TranslatedData\n")
+                "I2C" -> content.append("Timestamp,Protocol,Address,Operation,Status,Data,TranslationMode,TranslatedData\n")
                 "SPI" -> content.append("Timestamp,Protocol,MOSI,MISO,TranslationMode,TranslatedData\n")
                 else -> content.append("Timestamp,Protocol,Details,TranslationMode,TranslatedData\n")
             }
@@ -548,13 +554,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when(data) {
                     is ProtocolData.I2C -> {
                         val addrStr = if (data.address < 0) "--" else "0x%02X".format(data.address)
-                        content.append("$addrStr,${data.operation},\"${data.data.toHexString()}\"")
+                        content.append("$addrStr,${data.operation},${data.statusText()},\"${data.data.toHexString()}\"")
                     }
                     is ProtocolData.SPI -> {
                         content.append("\"${data.mosi.toHexString()}\",\"${data.miso.toHexString()}\"")
                     }
                     is ProtocolData.UART -> {
-                        content.append("${data.direction},\"${data.data.toHexString()}\"")
+                        val hex = "\"${data.data.toHexString()}\""
+                        content.append(
+                            if (!uartSplit) "${data.direction},$hex"
+                            else if (data.direction == "TX") ",$hex"
+                            else "$hex,"
+                        )
                     }
                     is ProtocolData.CAN -> {
                         content.append("0x%X,${data.dlc},\"${data.data.toHexString()}\"".format(data.id))

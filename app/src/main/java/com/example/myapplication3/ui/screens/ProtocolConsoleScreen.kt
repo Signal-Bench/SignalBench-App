@@ -39,18 +39,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myapplication3.data.datastore.TranslationMode
 import com.example.myapplication3.data.model.ProtocolData
 import com.example.myapplication3.ui.MainViewModel
 import com.example.myapplication3.ui.components.LogicGraph
 import com.example.myapplication3.ui.components.SignalData
+import com.example.myapplication3.util.statusText
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
 import com.example.myapplication3.v5.BoardClock
 import java.text.SimpleDateFormat
 import java.util.*
+
+/** Lives as long as the screen's back-stack entry, so a pause survives a trip to the settings page. */
+class ConsolePauseState : ViewModel() {
+    val isPaused = mutableStateOf(false)
+    val traffic = mutableStateOf<List<ProtocolData>?>(null)
+    val logicSignals = mutableStateOf<List<SignalData>?>(null)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -60,6 +71,7 @@ fun ProtocolConsoleScreen(
     viewModel: MainViewModel,
     traffic: List<ProtocolData>,
     logicSignals: List<SignalData> = emptyList(),
+    onOpenSettings: (String) -> Unit,
     onBack: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -72,17 +84,20 @@ fun ProtocolConsoleScreen(
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     
     val translationMode by viewModel.getTranslationMode(title).collectAsState(TranslationMode.NORMAL)
-    val triggerPattern by viewModel.getTriggerPattern(title).collectAsState("")
-    
+
     val batteryPercent by viewModel.batteryPercent.collectAsStateWithLifecycle()
 
-    var showSettings by remember { mutableStateOf(false) }
-    var isGraphMaximized by remember { mutableStateOf(false) }
+    val allSettings by viewModel.settings.collectAsStateWithLifecycle()
+    // RS-232 and TTL have separate RX and TX lines; RS-485 has one.
+    val uartSplit = title == "UART" && allSettings.uart.iface.hasLinePicker
 
-    var isPaused by remember { mutableStateOf(false) }
-    var pausedTraffic by remember { mutableStateOf<List<ProtocolData>?>(null) }
-    var pausedLogicSignals by remember { mutableStateOf<List<SignalData>?>(null) }
-    
+    var isGraphMaximized by rememberSaveable { mutableStateOf(false) }
+
+    val pauseState: ConsolePauseState = viewModel()
+    var isPaused by pauseState.isPaused
+    var pausedTraffic by pauseState.traffic
+    var pausedLogicSignals by pauseState.logicSignals
+
     var isFabExpanded by remember { mutableStateOf(false) }
 
     val displayTraffic = if (isPaused) pausedTraffic ?: traffic else traffic
@@ -177,7 +192,7 @@ fun ProtocolConsoleScreen(
                         SmallFloatingActionButton(
                             onClick = {
                                 isFabExpanded = false
-                                showSettings = true
+                                onOpenSettings(title)
                             },
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -284,7 +299,7 @@ fun ProtocolConsoleScreen(
                     }
                 } else {
                     Column {
-                        DataTableHeader(title)
+                        DataTableHeader(title, uartSplit)
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -295,7 +310,7 @@ fun ProtocolConsoleScreen(
                                 key = { it.stableId },
                                 contentType = { it::class }
                             ) { item ->
-                                DataTableRow(item, dateFormat, translationMode, animationsEnabled)
+                                DataTableRow(item, dateFormat, translationMode, animationsEnabled, uartSplit)
                             }
                         }
                     }
@@ -304,75 +319,15 @@ fun ProtocolConsoleScreen(
             } // closes Column
         }
     }
-
-    if (showSettings) {
-        ProtocolSettingsDialog(
-            protocol = title,
-            currentMode = translationMode,
-            currentTrigger = triggerPattern,
-            onDismiss = { showSettings = false },
-            onSaveMode = { viewModel.setTranslationMode(title, it) },
-            onSaveTrigger = { viewModel.setTriggerPattern(title, it) }
-        )
-    }
 }
 
 @Composable
-fun ProtocolSettingsDialog(
-    protocol: String,
-    currentMode: TranslationMode,
-    currentTrigger: String,
-    onDismiss: () -> Unit,
-    onSaveMode: (TranslationMode) -> Unit,
-    onSaveTrigger: (String) -> Unit
-) {
-    var triggerText by remember { mutableStateOf(currentTrigger) }
-    
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("$protocol Settings") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("Translation View", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TranslationMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = mode == currentMode,
-                            onClick = { onSaveMode(mode) },
-                            label = { Text(mode.name) }
-                        )
-                    }
-                }
-                
-                TextField(
-                    value = triggerText,
-                    onValueChange = { triggerText = it },
-                    label = { Text("Auto-Record Trigger (Hex Pattern)") },
-                    placeholder = { Text("e.g. DE AD BE EF") },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Text("Triggering will record 1KB of data and auto-save.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-            }
-        },
-        confirmButton = {
-            Button(onClick = {
-                onSaveTrigger(triggerText)
-                onDismiss()
-            }) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
-
-@Composable
-fun DataTableHeader(protocol: String) {
+fun DataTableHeader(protocol: String, uartSplit: Boolean = false) {
     val columns = when (protocol) {
         "I2C" -> listOf("Timestamp", "Addr", "Op", "Status", "Data")
         "SPI" -> listOf("Timestamp", "MOSI", "MISO")
         "CAN" -> listOf("Timestamp", "ID", "DLC", "Data")
-        "UART" -> listOf("Timestamp", "Dir", "Data")
+        "UART" -> if (uartSplit) listOf("Timestamp", "RX", "TX") else listOf("Timestamp", "Dir", "Data")
         "Digital IO" -> listOf("Timestamp", "Pin", "State")
         "Raw Data" -> listOf("#", "Timestamp", "Payload")
         else -> listOf("Timestamp", "Data")
@@ -397,19 +352,9 @@ fun DataTableHeader(protocol: String) {
     }
 }
 
-private val WIDE_COLUMNS = setOf("Data", "Payload", "Timestamp", "MOSI", "MISO")
+private val WIDE_COLUMNS = setOf("Data", "Payload", "Timestamp", "MOSI", "MISO", "RX", "TX")
 
 private val ERROR_RED = Color(0xFFE53935)
-
-/** Plain-words result of an I2C transaction. A NACK on the last byte of a read is normal. */
-private fun i2cStatus(d: ProtocolData.I2C): String = when {
-    d.addressAck == false -> "No reply"
-    d.timeout -> "Timed out"
-    !d.isRead && d.dataAcks?.any { !it } == true -> "Refused"
-    d.addressAck == null && !d.ack -> "NACK"
-    d.dropped -> "Data lost"
-    else -> "OK"
-}
 
 private fun canProblem(d: ProtocolData.CAN): String? = when {
     !d.crcOk || d.errorCode == 2 -> "Bad CRC"
@@ -433,7 +378,7 @@ private fun withProblem(data: String, problem: String?): String =
     if (problem == null) data else if (data.isEmpty()) problem else "$data · $problem"
 
 @Composable
-fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true) {
+fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true, uartSplit: Boolean = false) {
     val timeStr = remember(data) { BoardClock.timeText(data, dateFormat) }
     
     var isVisible by remember { mutableStateOf(!animationsEnabled) }
@@ -470,7 +415,7 @@ fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: Transla
                 is ProtocolData.I2C -> {
                     TableCell(if (data.address < 0) "--" else "0x%02X".format(data.address), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
                     TableCell(data.operation, weight = 1f, color = if (data.operation == "Write") Color(0xFFFFA000) else Color(0xFF00ACC1))
-                    val status = i2cStatus(data)
+                    val status = data.statusText()
                     TableCell(status, weight = 1f, color = if (status == "OK") Color(0xFF43A047) else ERROR_RED)
                     TableCell(data.data.toHexString(), weight = 2f, color = MaterialTheme.colorScheme.onSurface)
                 }
@@ -487,10 +432,17 @@ fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: Transla
                         color = if (problem != null) ERROR_RED else MaterialTheme.colorScheme.onSurface)
                 }
                 is ProtocolData.UART -> {
-                    TableCell(data.direction, weight = 1f, color = if (data.direction == "TX") Color(0xFF43A047) else Color(0xFF1E88E5))
                     val problem = uartProblem(data)
-                    TableCell(withProblem(data.data.toHexString(), problem), weight = 2f,
-                        color = if (problem != null) ERROR_RED else MaterialTheme.colorScheme.onSurface)
+                    val text = withProblem(data.data.toHexString(), problem)
+                    val textColor = if (problem != null) ERROR_RED else MaterialTheme.colorScheme.onSurface
+                    if (uartSplit) {
+                        val isTx = data.direction == "TX"
+                        TableCell(if (isTx) "" else text, weight = 2f, color = textColor)
+                        TableCell(if (isTx) text else "", weight = 2f, color = textColor)
+                    } else {
+                        TableCell(data.direction, weight = 1f, color = if (data.direction == "TX") Color(0xFF43A047) else Color(0xFF1E88E5))
+                        TableCell(text, weight = 2f, color = textColor)
+                    }
                 }
                 is ProtocolData.DigitalIO -> {
                     TableCell(data.pin.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)

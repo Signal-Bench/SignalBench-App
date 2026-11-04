@@ -1,5 +1,17 @@
 package com.example.myapplication3.util
 
+import com.example.myapplication3.data.model.ProtocolData
+
+/** Plain-words result of an I2C transaction. A NACK on the last byte of a read is normal. */
+fun ProtocolData.I2C.statusText(): String = when {
+    addressAck == false -> "No reply"
+    timeout -> "Timed out"
+    !isRead && dataAcks?.any { !it } == true -> "Refused"
+    addressAck == null && !ack -> "NACK"
+    dropped -> "Data lost"
+    else -> "OK"
+}
+
 fun ByteArray.toHexString(): String = joinToString(" ") { "%02X".format(it) }
 
 fun ByteArray.toAsciiString(): String = map {

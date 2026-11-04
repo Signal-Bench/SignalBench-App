@@ -27,6 +27,7 @@ import com.example.myapplication3.ui.screens.BleScannerScreen
 import com.example.myapplication3.ui.screens.DashboardScreen
 import com.example.myapplication3.ui.screens.HelpScreen
 import com.example.myapplication3.ui.screens.ProtocolConsoleScreen
+import com.example.myapplication3.ui.screens.ProtocolSettingsScreen
 import com.example.myapplication3.ui.screens.SettingsScreen
 import com.example.myapplication3.ui.screens.SplashScreen
 import com.example.myapplication3.ui.theme.MyApplication3Theme
@@ -103,7 +104,18 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
         )
     }
 
+    val openProtocolSettings: (String) -> Unit = { title ->
+        navController.navigate(Screen.ProtocolSettings.createRoute(title)) { launchSingleTop = true }
+    }
+
     NavHost(navController = navController, startDestination = Screen.Splash.route) {
+        composable(Screen.ProtocolSettings.route) { entry ->
+            ProtocolSettingsScreen(
+                title = entry.arguments?.getString(Screen.ProtocolSettings.ARG_TITLE).orEmpty(),
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() }
+            )
+        }
         composable(Screen.Splash.route) {
             val lastAddress by viewModel.appPreferences.lastDeviceAddress.collectAsStateWithLifecycle(initialValue = null)
             val isReconnecting = lastAddress != null
@@ -154,6 +166,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                     SignalData("SCL", signalColors["cyan"]!!, sclStates),
                     SignalData("SDA", signalColors["yellow"]!!, sdaStates)
                 ),
+                onOpenSettings = openProtocolSettings,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -173,6 +186,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                     SignalData("MOSI", signalColors["yellow"]!!, mosiStates),
                     SignalData("MISO", signalColors["purple"]!!, misoStates)
                 ),
+                onOpenSettings = openProtocolSettings,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -190,6 +204,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                 viewModel = viewModel,
                 traffic = traffic,
                 logicSignals = signals,
+                onOpenSettings = openProtocolSettings,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -200,6 +215,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                 protocolColor = MaterialTheme.colorScheme.error,
                 viewModel = viewModel,
                 traffic = traffic,
+                onOpenSettings = openProtocolSettings,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -210,6 +226,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                 protocolColor = Color(0xFF89B38D), // Green with a bit more white
                 viewModel = viewModel,
                 traffic = traffic,
+                onOpenSettings = openProtocolSettings,
                 onBack = { navController.popBackStack() }
             )
         }
@@ -220,6 +237,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
                 protocolColor = MaterialTheme.colorScheme.outline,
                 viewModel = viewModel,
                 traffic = traffic,
+                onOpenSettings = openProtocolSettings,
                 onBack = { navController.popBackStack() }
             )
         }
