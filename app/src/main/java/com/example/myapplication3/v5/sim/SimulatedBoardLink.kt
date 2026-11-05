@@ -1,6 +1,7 @@
 package com.example.myapplication3.v5.sim
 
 import kotlinx.coroutines.CoroutineScope
+import com.example.myapplication3.v5.PacketCapture
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -30,6 +31,9 @@ class SimulatedBoardLink(
     private val _data = MutableSharedFlow<ByteArray>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val receivedData: SharedFlow<ByteArray> = _data
 
+    /** Same role as BleManager.packetCapture. */
+    val packetCapture = PacketCapture(clock)
+
     private val _replies = MutableSharedFlow<ByteArray>(extraBufferCapacity = 16, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val controlReplies: SharedFlow<ByteArray> = _replies
 
@@ -47,7 +51,7 @@ class SimulatedBoardLink(
             while (isActive) {
                 val b = board ?: break
                 val packets = lock.withLock { b.poll(clock()) }
-                packets.forEach { _data.emit(it) }
+                packets.forEach { if (!packetCapture.offer(it)) _data.emit(it) }
                 delay(pollMs)
             }
         }

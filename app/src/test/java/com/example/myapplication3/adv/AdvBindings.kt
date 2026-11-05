@@ -116,17 +116,19 @@ object AdvBindings : AdvApp {
 
     private class Download(proto: Protocol) : AdvDownload {
         private val flow = RecordFlow(proto)
+        private val packets = ArrayList<ByteArray>()
 
         override fun setRecBytes(recBytes: Long) {
             flow.onDownloadStarted(recBytes, 0)
         }
 
         override fun onNotification(bytes: ByteArray, nowMs: Long) {
-            flow.onDataPacket(V5PacketDecoder.decode(bytes)?.records ?: emptyList(), nowMs)
+            packets.add(bytes)
+            flow.onPacketsStored(packets.size, nowMs)
         }
 
         override fun tick(nowMs: Long): Boolean {
-            flow.tick(nowMs)
+            if (flow.isSilent(nowMs)) flow.finishDownload(RecordFlow.decodeDownload(packets).records)
             return isEnded()
         }
 
@@ -137,6 +139,7 @@ object AdvBindings : AdvApp {
             ((flow.state as? RecordFlow.State.Finished)?.result?.records ?: emptyList()).map { toRec(it) }
         override fun onSettingChanged() {
             flow.onSettingsChanged()
+            packets.clear()
         }
     }
 

@@ -41,8 +41,25 @@ class BoardClock {
     /** [r] with its timestamp set from board time; unchanged when it has none. */
     fun stamp(r: ProtocolData, nowMs: Long): ProtocolData {
         val us = boardTimeUs(r) ?: return r
-        val t = wallMs(us, nowMs)
-        return when (r) {
+        return withTime(r, wallMs(us, nowMs))
+    }
+
+    private fun pin(fpgaUs: Long, nowMs: Long): Long = nowMs * 1000 - fpgaUs / 1000 * 1000
+
+    companion object {
+        const val WRAP = 1L shl 32
+        private const val MAX_AHEAD_US = 2_000_000L
+
+        /**
+         * A downloaded record's time: the phone time of Arm plus its board time, which counts from
+         * Arm. [armMs] is a whole number of ms, so the µs digits of the time are fpgaUs % 1000.
+         */
+        fun stampFromArm(r: ProtocolData, armMs: Long): ProtocolData {
+            val us = boardTimeUs(r) ?: return r
+            return withTime(r, armMs + us / 1000)
+        }
+
+        private fun withTime(r: ProtocolData, t: Long): ProtocolData = when (r) {
             is ProtocolData.I2C -> r.copy(timestamp = t)
             is ProtocolData.SPI -> r.copy(timestamp = t)
             is ProtocolData.CAN -> r.copy(timestamp = t)
@@ -51,13 +68,6 @@ class BoardClock {
             is ProtocolData.DigitalIO -> r.copy(timestamp = t)
             else -> r
         }
-    }
-
-    private fun pin(fpgaUs: Long, nowMs: Long): Long = nowMs * 1000 - fpgaUs / 1000 * 1000
-
-    companion object {
-        const val WRAP = 1L shl 32
-        private const val MAX_AHEAD_US = 2_000_000L
 
         fun boardTimeUs(d: ProtocolData): Long? = when (d) {
             is ProtocolData.I2C -> d.fpgaTimestampUs

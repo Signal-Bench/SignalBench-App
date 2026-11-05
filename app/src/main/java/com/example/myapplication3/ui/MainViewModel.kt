@@ -47,10 +47,12 @@ import com.example.myapplication3.v5.registerWrites
 import com.example.myapplication3.v5.sim.SimulatedBoard
 import com.example.myapplication3.v5.sim.SimulatedBoardLink
 import com.example.myapplication3.v5.sim.VectorFile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
@@ -252,6 +254,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var recordFlow: RecordFlow? = null
     // Board µs timestamps (sent while streaming too) -> phone clock for the table and CSV.
     private val boardClock = BoardClock()
+
+    // Phone time when the board last started counting for the current recording (Arm or a re-arm).
+    private var armPhoneMs: Long? = null
+
+    // Data packets from the board that processRawData has finished; main thread only.
+    private var blePacketsProcessed = 0L
     private val _recordState = MutableStateFlow<RecordFlow.State>(RecordFlow.State.Idle)
     val recordState: StateFlow<RecordFlow.State> = _recordState
     private val _recordStatusText = MutableStateFlow("Idle")
@@ -287,9 +295,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             .launchIn(viewModelScope)
 
-        merge(bleManager.receivedData, simLink.receivedData)
-            .onEach { processRawData(it) }
+        merge(bleManager.receivedData.map { it to true }, simLink.receivedData.map { it to false })
+            .onEach { (data, fromBle) ->
+                processRawData(data)
+                if (fromBle) blePacketsProcessed++
+            }
             .launchIn(viewModelScope)
+
+        // Stream drops: packets that arrived but never get processed. "behind" also counts packets
+        // still queued, so the loss is what remains once the numbers stop changing.
+        viewModelScope.launch {
+            var lastArrived = 0L
+            var lastProcessed = 0L
+            while (true) {
+                delay(1000)
+                val arrived = bleManager.dataPacketsArrived.get()
+                val processed = blePacketsProcessed
+                if (arrived != lastArrived || processed != lastProcessed) {
+                    Log.i(LINK_LOG_TAG, "stream arrived=$arrived (+${arrived - lastArrived}/s) " +
+                        "processed=$processed (+${processed - lastProcessed}/s) behind=${arrived - processed}")
+                    lastArrived = arrived
+                    lastProcessed = processed
+                }
+            }
+        }
 
         // Control channel: read capabilities as soon as a board with the Reply characteristic connects.
         // The board drops back to "no protocol" (FF) on every connection, so re-send the last
@@ -376,18 +405,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // V5: TLV groups per protocol (V5PacketDecoder), merged FPGA error bits (M7, M9).
         val v5 = if (fromBoard) V5PacketDecoder.decode(data) else null
         if (v5 != null) {
-            _batteryPercent.value = v5.batteryPercent
-            _fpgaErrorBits.value = v5.fpgaErrorBits
-            _fpgaErrors.value = v5.header.fpgaErrors
-            _mcuErrors.value = v5.header.mcuErrors
+            applyPacketHeader(v5)
             if (v5.protocol == null) return
-            // A7: in record mode, packets after DOWNLOAD are the recording.
-            recordFlow?.let { flow ->
-                if (flow.state is RecordFlow.State.Downloading) {
-                    flow.onDataPacket(v5.records, System.currentTimeMillis())
-                    publishRecordState()
-                }
-            }
             val now = System.currentTimeMillis()
             v5.records.map { boardClock.stamp(it, now) }.flatMap { forDisplay(it) }.forEach { handleProtocolData(it) }
             return
@@ -419,6 +438,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         packets.forEach { packet ->
             handleProtocolData(TlvDecoder.parseProtocolData(packet))
         }
+    }
+
+    private fun applyPacketHeader(v5: V5PacketDecoder.Packet) {
+        _batteryPercent.value = v5.batteryPercent
+        _fpgaErrorBits.value = v5.fpgaErrorBits
+        _fpgaErrors.value = v5.header.fpgaErrors
+        _mcuErrors.value = v5.header.mcuErrors
     }
 
     private suspend fun handleProtocolData(protocolData: ProtocolData) {
@@ -973,6 +999,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             if (!writeSettings(new, old)) return@launch
+            // A changed register re-arms the board, and its counter starts again.
+            if (armedOrRecording() && new.registerWrites().toMap() != old.registerWrites().toMap()) {
+                armPhoneMs = System.currentTimeMillis()
+            }
             val wasStream = StreamCutoff.estimate(old).streamAllowed
             val nowStream = StreamCutoff.estimate(new).streamAllowed
             when {
@@ -985,11 +1015,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** A4: set the protocol's trigger. While armed on the board it is re-sent (the FPGA re-arms). */
     fun updateTrigger(p: Protocol, t: TriggerConfig) {
+        val changed = triggerFor(p) != t
         _triggers.update { it + (p to t) }
         appMatchers.remove(p)
-        val armed = _recordState.value == RecordFlow.State.Armed || _recordState.value == RecordFlow.State.Recording
-        if (armed && _selectedProtocol.value == p) viewModelScope.launch { sendTrigger(p) }
+        if (armedOrRecording() && _selectedProtocol.value == p) viewModelScope.launch {
+            // Only a changed trigger re-arms the board and restarts its counter.
+            if (sendTrigger(p) && changed) armPhoneMs = System.currentTimeMillis()
+        }
     }
+
+    private fun armedOrRecording(): Boolean =
+        _recordState.value == RecordFlow.State.Armed || _recordState.value == RecordFlow.State.Recording
 
     private suspend fun sendTrigger(p: Protocol): Boolean {
         val regs = TriggerEncoder.encode(p, triggerFor(p), _settings.value.uart.iface) ?: return true
@@ -1017,6 +1053,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!sendTrigger(p)) return@launch
             val r = benchController.armRecord()
             if (r !is CommandResult.Ok) { postCommandMessage(r.message); return@launch }
+            armPhoneMs = System.currentTimeMillis()
             _streaming.value = false
             flow.onArmed()
             publishRecordState()
@@ -1032,7 +1069,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Record mode: read REC_BYTES, DOWNLOAD, collect packets until they stop, then save the CSV. */
+    /** Record mode: read REC_BYTES, DOWNLOAD, store packets until they stop, decode, save the CSV. */
     fun downloadRecording() {
         val p = _selectedProtocol.value ?: return
         val flow = recordFlow ?: return
@@ -1044,19 +1081,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val done = flow.state as? RecordFlow.State.Done
             if (done == null) { publishRecordState(); postCommandMessage("No finished recording to download"); return@launch }
             clearTraffic(p.label)
-            val r = benchController.download()
-            if (r !is CommandResult.Ok) { postCommandMessage(r.message); return@launch }
-            flow.onDownloadStarted(done.recBytes, System.currentTimeMillis())
-            publishRecordState()
-            while (flow.state is RecordFlow.State.Downloading) {
-                delay(200)
-                flow.tick(System.currentTimeMillis())
+            val capture = if (simLink.connected.value) simLink.packetCapture else bleManager.packetCapture
+            // Started before 0E: the first packets can arrive before its reply is handled.
+            capture.start()
+            try {
+                val r = benchController.download()
+                if (r !is CommandResult.Ok) { postCommandMessage(r.message); return@launch }
+                flow.onDownloadStarted(done.recBytes, System.currentTimeMillis())
                 publishRecordState()
+                while (flow.state is RecordFlow.State.Downloading && !flow.isSilent(System.currentTimeMillis())) {
+                    delay(200)
+                    val progress = capture.progress()
+                    flow.onPacketsStored(progress.packets, progress.lastPacketMs)
+                    publishRecordState()
+                }
+                val packets = capture.stop()
+                val decoded = withContext(Dispatchers.Default) { RecordFlow.decodeDownload(packets) }
+                decoded.lastPacket?.let { applyPacketHeader(it) }
+                showRawPackets(packets)
+                flow.finishDownload(decoded.records)
+                publishRecordState()
+                val fin = flow.state as? RecordFlow.State.Finished ?: return@launch
+                Log.i(LINK_LOG_TAG, "download packets=${packets.size} records=${fin.result.records.size} ${fin.result.summary}")
+                if (fin.result.records.isNotEmpty()) saveRecording(p.label, fin.result.records)
+                postCommandMessage(fin.result.summary)
+            } finally {
+                // Also reached on Stop, a settings change, a protocol change or a disconnect.
+                capture.stop()
             }
-            val fin = flow.state as? RecordFlow.State.Finished ?: return@launch
-            if (fin.result.records.isNotEmpty()) saveRecording(p.label, fin.result.records)
-            postCommandMessage(fin.result.summary)
         }
+    }
+
+    private fun showRawPackets(packets: List<ByteArray>) {
+        val entries = packets.takeLast(500).map { ProtocolData.Raw(it, ++rawEntryIndex) }.reversed()
+        _rawTraffic.update { (entries + it).take(500) }
     }
 
     /** 0C STOP: stops stream / armed / recording and discards a waiting recording. */
@@ -1075,10 +1133,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** A downloaded recording goes through the same CSV export as an app recording. */
     private suspend fun saveRecording(protocol: String, records: List<ProtocolData>) {
-        // Times follow the board's spacing, pinned to when the download started.
-        val clock = BoardClock()
-        val now = System.currentTimeMillis()
-        recordingBuffers[protocol] = records.map { clock.stamp(it, now) }.flatMap { forDisplay(it) }.toMutableList()
+        // Board time counts from Arm, so the phone time of Arm + board time is each record's time.
+        val armMs = armPhoneMs ?: System.currentTimeMillis()
+        val stamped = records.map { BoardClock.stampFromArm(it, armMs) }
+        // The tables and graphs only keep the latest entries.
+        stamped.takeLast(200).forEach {
+            updateTraffic(it)
+            updateLogicGraphs(it)
+        }
+        recordingBuffers[protocol] = stamped.flatMap { forDisplay(it) }.toMutableList()
         exportData(protocol)
     }
 
@@ -1096,6 +1159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val RECORD_POLL_MS = 500L
+        const val LINK_LOG_TAG = "SbLink"
         val SIM_LOOP_FILES = setOf("can.txt", "uart.txt", "dio.txt", "i2c.txt", "spi.txt")
     }
 

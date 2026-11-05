@@ -79,24 +79,27 @@ class DecoderRecordSimTest {
     }
 
     @Test
-    fun `record flow - done, download ends on REC_BYTES or silence, settings change discards`() {
+    fun `record flow - done, download ends on silence only, settings change discards`() {
         val f = RecordFlow(Protocol.CAN, idleTimeoutMs = 1000)
         f.onArmed()
         f.onStatus(BenchControlProtocol.CaptureStatus(BenchControlProtocol.STATE_DONE.toLong(), 40))
         assertEquals(RecordFlow.State.Done(40), f.state)
         f.onDownloadStarted(40, 0)
-        f.onDataPacket(listOf(ProtocolData.CAN(1, 0, ByteArray(0))), 50)
-        assertTrue(f.state is RecordFlow.State.Downloading)
-        f.tick(500) // a normal gap is not the end
-        assertTrue(f.state is RecordFlow.State.Downloading)
-        f.onDataPacket(listOf(ProtocolData.CAN(2, 0, ByteArray(0))), 600)
+        f.onPacketsStored(1, 50)
+        assertEquals(RecordFlow.State.Downloading(40, 1), f.state)
+        assertFalse(f.isSilent(500)) // a normal gap is not the end
+        f.onPacketsStored(2, 600)
+        assertFalse(f.isSilent(1599)) // the expected total does not end it either: only silence does
+        assertTrue(f.isSilent(1600))
+        f.finishDownload(listOf(ProtocolData.CAN(1, 0, ByteArray(0)), ProtocolData.CAN(2, 0, ByteArray(0))))
         val done = (f.state as RecordFlow.State.Finished).result
         assertTrue(done.complete); assertEquals(2, done.records.size)
 
         val g = RecordFlow(Protocol.UART, idleTimeoutMs = 1000)
         g.onDownloadStarted(80, 0)
-        g.onDataPacket(listOf(ProtocolData.UART("RX", ByteArray(3))), 10) // 24 of 80 bytes
-        g.tick(1011)
+        g.onPacketsStored(1, 10)
+        assertTrue(g.isSilent(1011))
+        g.finishDownload(listOf(ProtocolData.UART("RX", ByteArray(3)))) // 24 of 80 bytes
         val cut = (g.state as RecordFlow.State.Finished).result
         assertFalse(cut.complete); assertEquals(24L, cut.receivedBytes)
 
@@ -104,7 +107,8 @@ class DecoderRecordSimTest {
         h.onArmed(); h.onStatus(BenchControlProtocol.CaptureStatus(4, 24))
         assertTrue(h.onSettingsChanged())
         assertTrue(h.state is RecordFlow.State.Discarded)
-        h.onDataPacket(listOf(ProtocolData.SPI(0, ByteArray(1), ByteArray(1))), 5) // ignored when not downloading
+        h.onPacketsStored(1, 5) // ignored when not downloading
+        h.finishDownload(listOf(ProtocolData.SPI(0, ByteArray(1), ByteArray(1))))
         assertTrue(h.state is RecordFlow.State.Discarded)
     }
 
@@ -141,7 +145,11 @@ class DecoderRecordSimTest {
         assertEquals(0x00, cmd(0x0E, 7)[2].toInt())
         val flow = RecordFlow(Protocol.CAN)
         flow.onDownloadStarted(st.recBytes, now)
-        repeat(20) { now += 50; b.poll(now).forEach { flow.onDataPacket(V5PacketDecoder.decode(it)!!.records, now) } }
+        val packets = ArrayList<ByteArray>()
+        repeat(20) { now += 50; packets.addAll(b.poll(now)) }
+        flow.onPacketsStored(packets.size, now)
+        assertTrue(flow.isSilent(now + RecordFlow.DEFAULT_IDLE_TIMEOUT_MS))
+        flow.finishDownload(RecordFlow.decodeDownload(packets).records)
         assertTrue((flow.state as RecordFlow.State.Finished).result.complete)
         assertEquals(BenchControlProtocol.STATE_IDLE, b.state)
     }

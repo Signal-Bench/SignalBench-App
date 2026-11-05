@@ -9,6 +9,7 @@ import android.os.Build
 import android.util.Log
 import com.example.myapplication3.data.model.BleDevice
 import com.example.myapplication3.data.model.toBleDevice
+import com.example.myapplication3.v5.PacketCapture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
@@ -21,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import java.util.*
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 
 @SuppressLint("MissingPermission")
 class BleManager private constructor(private val context: Context) {
@@ -42,6 +44,12 @@ class BleManager private constructor(private val context: Context) {
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val receivedData: SharedFlow<ByteArray> = _receivedData
+
+    /** Takes the data packets during a record download; see routeNotification. */
+    val packetCapture = PacketCapture()
+
+    /** Data packets handed to receivedData since start; compared with packets processed to see drops. */
+    val dataPacketsArrived = AtomicLong()
 
     // BLE control channel (docs/BLE_CONTROL_PROTOCOL.md): command replies arrive on their own
     // characteristic (0x0013) and never reach receivedData. Consumed by BenchController.
@@ -203,8 +211,10 @@ class BleManager private constructor(private val context: Context) {
     private fun routeNotification(characteristic: BluetoothGattCharacteristic, value: ByteArray) {
         if (characteristic.uuid == CONTROL_REPLY_UUID) {
             scope.launch { _controlReplies.emit(value) }
-        } else {
-            scope.launch { _receivedData.emit(value) }
+        } else if (!packetCapture.offer(value)) {
+            // Straight from the callback, not one coroutine per packet, so the order stays as received.
+            dataPacketsArrived.incrementAndGet()
+            _receivedData.tryEmit(value)
         }
     }
 
