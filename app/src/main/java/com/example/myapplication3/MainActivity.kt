@@ -193,11 +193,12 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
         }
         composable(Screen.DigitalIO.route) {
             val traffic by viewModel.digitalIoTraffic.collectAsStateWithLifecycle()
-            val dioStates by viewModel.dioStates.collectAsStateWithLifecycle()
-            
-            val signals = dioStates.toSortedMap(compareByDescending { it }).map { (pin, states) ->
+            val dioTrace by viewModel.dioTrace.collectAsStateWithLifecycle()
+
+            // One lane per pin (bit = pin - 1), all on the same board-time axis.
+            val signals = (8 downTo 1).map { pin ->
                 val pNumber = 9 - pin
-                SignalData("P$pNumber", signalColors["green"]!!, states)
+                SignalData("P$pNumber", signalColors["green"]!!, trace = dioTrace, bit = pin - 1)
             }
 
             ProtocolConsoleScreen(

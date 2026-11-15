@@ -31,11 +31,12 @@ import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
 import com.example.myapplication3.BuildConfig
-import java.util.concurrent.ConcurrentHashMap
 import com.example.myapplication3.v5.AllSettings
 import com.example.myapplication3.v5.AppTriggerMatcher
 import com.example.myapplication3.v5.BoardClock
 import com.example.myapplication3.v5.DioSettings
+import com.example.myapplication3.v5.DioTrace
+import com.example.myapplication3.v5.DioTraceBuffer
 import com.example.myapplication3.v5.Protocol
 import com.example.myapplication3.v5.ProtocolSettings
 import com.example.myapplication3.v5.RecordFlow
@@ -228,10 +229,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _exportStatus = MutableSharedFlow<String>() 
     val exportStatus: SharedFlow<String> = _exportStatus
 
-    private val defaultDioPins = (1..8).toList()
-    private val latestDioStates = ConcurrentHashMap<Int, Boolean>().apply {
-        defaultDioPins.forEach { put(it, false) }
-    }
+    // DIO graph: records on the board's µs time axis (see DioTrace). Main thread only.
+    private val dioTraceBuffer = DioTraceBuffer()
+    private var dioEndUs = 0L            // right edge of the graph window, board µs
+    private var dioLastArrivalMs = 0L    // phone time the newest DIO record arrived
+    private var dioTraceDirty = false
+    private var dioLegacyLevels = 0      // mock/legacy per-pin DIO folded into one levels byte
     private var latestI2cScl = true
     private var latestI2cSda = true
     private var latestSpiClk = false
@@ -251,10 +254,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _spiMisoStates = MutableStateFlow<List<Boolean>>(List(MAX_GRAPH_POINTS) { false })
     val spiMisoStates: StateFlow<List<Boolean>> = _spiMisoStates
 
-    private val _dioStates = MutableStateFlow<Map<Int, List<Boolean>>>(
-        defaultDioPins.associateWith { List(MAX_GRAPH_POINTS) { false } }
-    )
-    val dioStates: StateFlow<Map<Int, List<Boolean>>> = _dioStates
+    private val _dioTrace = MutableStateFlow(DioTrace.EMPTY)
+    val dioTrace: StateFlow<DioTrace> = _dioTrace
 
     // FPGA errors byte of the latest packet (merged bits, M9).
     private val _fpgaErrorBits = MutableStateFlow(0)
@@ -432,7 +433,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             applyPacketHeader(v5)
             if (v5.protocol == null) return
             val now = System.currentTimeMillis()
-            v5.records.map { boardClock.stamp(it, now) }.flatMap { forDisplay(it) }.forEach { handleProtocolData(it) }
+            if (v5.protocol == Protocol.DIO && (v5.overflowCount ?: 0) > 0) dioTraceBuffer.markGap()
+            v5.records.map { boardClock.stamp(it, now) }.forEach { r ->
+                // The graph takes the whole DIO record (one time-stamped levels byte); the table,
+                // CSV and triggers take the per-pin items.
+                if (r is ProtocolData.Dio) updateLogicGraphs(r, now)
+                forDisplay(r).forEach { handleProtocolData(it, updateGraph = r !is ProtocolData.Dio) }
+            }
             return
         }
 
@@ -471,12 +478,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _mcuErrors.value = v5.header.mcuErrors
     }
 
-    private suspend fun handleProtocolData(protocolData: ProtocolData) {
+    private suspend fun handleProtocolData(protocolData: ProtocolData, updateGraph: Boolean = true) {
         val protocolName = getProtocolName(protocolData)
 
         _protocolEvents.emit(protocolData)
         updateTraffic(protocolData)
-        updateLogicGraphs(protocolData)
+        if (updateGraph) updateLogicGraphs(protocolData)
         checkTriggerAndRecord(protocolName, protocolData)
     }
 
@@ -769,14 +776,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun tickLogicGraphs() {
-        _dioStates.update { current ->
-            val updated = current.toMutableMap()
-            latestDioStates.forEach { (pin, state) ->
-                val history = updated[pin] ?: List(MAX_GRAPH_POINTS) { false }
-                updated[pin] = (history + state).takeLast(MAX_GRAPH_POINTS)
-            }
-            updated
-        }
+        tickDioTrace(System.currentTimeMillis())
 
         _i2cSclStates.update { (it + latestI2cScl).takeLast(MAX_GRAPH_POINTS) }
         _i2cSdaStates.update { (it + latestI2cSda).takeLast(MAX_GRAPH_POINTS) }
@@ -786,7 +786,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _spiMisoStates.update { (it + latestSpiMiso).takeLast(MAX_GRAPH_POINTS) }
     }
 
-    private fun updateLogicGraphs(data: ProtocolData) {
+    /**
+     * Moves the DIO window's right edge and publishes a snapshot. DIO records are edge-triggered
+     * (no record while nothing changes), so while data is live the edge follows the phone clock
+     * from the newest record and the levels are held up to it. The edge never moves backwards.
+     */
+    private fun tickDioTrace(nowMs: Long) {
+        val last = dioTraceBuffer.lastUs
+        if (last == null) {
+            if (_dioTrace.value.count != 0) _dioTrace.value = DioTrace.EMPTY
+            dioTraceDirty = false
+            return
+        }
+        val live = (_streaming.value && _selectedProtocol.value == Protocol.DIO) || mockJob?.isActive == true
+        val target = if (live) last + (nowMs - dioLastArrivalMs).coerceAtLeast(0L) * 1000L else last
+        val newEnd = maxOf(dioEndUs, target, last)
+        if (newEnd == dioEndUs && !dioTraceDirty) return
+        dioEndUs = newEnd
+        _dioTrace.value = if (dioTraceDirty) dioTraceBuffer.snapshot(newEnd) else _dioTrace.value.withEnd(newEnd)
+        dioTraceDirty = false
+    }
+
+    /** One DIO record into the graph trace; [nowMs] is when it arrived. */
+    private fun addDioRecord(data: ProtocolData.Dio, nowMs: Long) {
+        val before = dioTraceBuffer.lastUs
+        val ts = data.fpgaTimestampUs
+        val t = if (ts != null) dioTraceBuffer.add(ts, data.levels)
+        else {
+            dioTraceBuffer.addAbsolute(nowMs * 1000L, data.levels)
+            nowMs * 1000L
+        }
+        // A restart cleared the history: the window starts over on the new time base.
+        if (before == null || t < before) dioEndUs = t
+        dioLastArrivalMs = nowMs
+        dioTraceDirty = true
+    }
+
+    private fun resetDioTrace() {
+        dioTraceBuffer.reset()
+        dioEndUs = 0L
+        dioLastArrivalMs = 0L
+        dioLegacyLevels = 0
+        dioTraceDirty = false
+        _dioTrace.value = DioTrace.EMPTY
+    }
+
+    private fun updateLogicGraphs(data: ProtocolData, nowMs: Long = System.currentTimeMillis()) {
         when (data) {
             is ProtocolData.I2C -> {
                 latestI2cScl = true
@@ -813,14 +858,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _spiMosiStates.update { (it + mosiBits).takeLast(MAX_GRAPH_POINTS) }
                 _spiMisoStates.update { (it + misoBits).takeLast(MAX_GRAPH_POINTS) }
             }
+            is ProtocolData.Dio -> addDioRecord(data, nowMs)
             is ProtocolData.DigitalIO -> {
-                latestDioStates[data.pin] = data.state
-                _dioStates.update { current ->
-                    val updated = current.toMutableMap()
-                    val history = updated[data.pin] ?: List(MAX_GRAPH_POINTS) { false }
-                    updated[data.pin] = (history + data.state).takeLast(MAX_GRAPH_POINTS)
-                    updated
-                }
+                // Mock/legacy streams send one pin per item and no board time: fold the pins into
+                // one levels byte and place it on the phone clock.
+                if (data.pin !in 1..8) return
+                val bit = 1 shl (data.pin - 1)
+                dioLegacyLevels = if (data.state) dioLegacyLevels or bit else dioLegacyLevels and bit.inv()
+                addDioRecord(ProtocolData.Dio(dioLegacyLevels, bit, null, data.timestamp), nowMs)
             }
             else -> {}
         }
@@ -868,9 +913,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _rawTraffic.value = emptyList()
         appMatchers.values.forEach { it.reset() }
 
-        latestDioStates.clear()
-        defaultDioPins.forEach { latestDioStates[it] = false }
-        _dioStates.value = defaultDioPins.associateWith { List(MAX_GRAPH_POINTS) { false } }
+        resetDioTrace()
 
         latestI2cScl = true
         latestI2cSda = true
@@ -990,9 +1033,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             "Digital IO" -> {
                 _digitalIoTraffic.value = emptyList()
-                latestDioStates.clear()
-                defaultDioPins.forEach { latestDioStates[it] = false }
-                _dioStates.value = defaultDioPins.associateWith { List(MAX_GRAPH_POINTS) { false } }
+                resetDioTrace()
             }
             "CAN" -> _canTraffic.value = emptyList()
             "UART" -> _uartTraffic.value = emptyList()
@@ -1211,10 +1252,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Board time counts from Arm, so the phone time of Arm + board time is each record's time.
         val armMs = armPhoneMs ?: System.currentTimeMillis()
         val stamped = records.map { BoardClock.stampFromArm(it, armMs) }
-        // The tables and graphs only keep the latest entries.
+        // The tables only keep the latest entries; the DIO graph keeps its own time window, so
+        // it gets the whole recording on one time base and stops at the last record.
+        val dio = stamped.filterIsInstance<ProtocolData.Dio>()
+        if (dio.isNotEmpty()) {
+            resetDioTrace()
+            val nowMs = System.currentTimeMillis()
+            dio.forEach { addDioRecord(it, nowMs) }
+        }
         stamped.takeLast(200).forEach {
             updateTraffic(it)
-            updateLogicGraphs(it)
+            if (it !is ProtocolData.Dio) updateLogicGraphs(it)
         }
         recordingBuffers[protocol] = stamped.flatMap { forDisplay(it) }.toMutableList()
         exportData(protocol)
