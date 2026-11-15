@@ -6,7 +6,7 @@ private val idGenerator = AtomicLong(0)
 
 sealed class ProtocolData {
     abstract val timestamp: Long
-    val stableId: Long = idGenerator.getAndIncrement()
+    open val stableId: Long = idGenerator.getAndIncrement()
 
     data class I2C(
         val address: Int,
@@ -50,7 +50,8 @@ sealed class ProtocolData {
         val levels: Int,
         val edgeMask: Int,
         val fpgaTimestampUs: Long?,
-        override val timestamp: Long = System.currentTimeMillis()
+        override val timestamp: Long = System.currentTimeMillis(),
+        override val stableId: Long = idGenerator.getAndIncrement()
     ) : ProtocolData() {
         fun level(bit: Int): Boolean = (levels shr bit) and 1 == 1
         fun changed(bit: Int): Boolean = (edgeMask shr bit) and 1 == 1

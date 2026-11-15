@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -53,6 +55,7 @@ import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
 import com.example.myapplication3.v5.BoardClock
+import com.example.myapplication3.v5.Protocol
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -102,6 +105,29 @@ fun ProtocolConsoleScreen(
     var isFabExpanded by remember { mutableStateOf(false) }
 
     val displayTraffic = if (isPaused) pausedTraffic ?: traffic else traffic
+    val groupedTraffic = remember(displayTraffic) {
+        if (title == "Digital IO") {
+            displayTraffic.filterIsInstance<ProtocolData.DigitalIO>()
+                .groupBy { it.fpgaTimestampUs ?: it.timestamp }
+                .map { (_, items) ->
+                    var levels = 0
+                    items.forEach { item ->
+                        if (item.state) {
+                            levels = levels or (1 shl (item.pin - 1))
+                        }
+                    }
+                    ProtocolData.Dio(
+                        levels = levels,
+                        edgeMask = 0,
+                        fpgaTimestampUs = items.first().fpgaTimestampUs,
+                        timestamp = items.first().timestamp,
+                        stableId = items.first().stableId
+                    )
+                }
+        } else {
+            displayTraffic
+        }
+    }
     val displayLogicSignals = if (isPaused) pausedLogicSignals ?: logicSignals else logicSignals
 
     LaunchedEffect(displayTraffic) {
@@ -265,6 +291,48 @@ fun ProtocolConsoleScreen(
                     .padding(innerPadding)
                     .background(MaterialTheme.colorScheme.background)
             ) {
+                val protocol = remember(title) { Protocol.fromLabel(title) }
+                val estimate = remember(protocol, allSettings) { protocol?.let { viewModel.estimateFor(it) } }
+                val streamAllowed = estimate?.streamAllowed ?: true
+                val streamReason = estimate?.reason
+                
+                if (!streamAllowed && streamReason != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenSettings(title) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Warning, 
+                                contentDescription = "Warning", 
+                                modifier = Modifier.padding(end = 16.dp)
+                            )
+                            Column {
+                                Text(
+                                    "Live Data Unavailable", 
+                                    fontWeight = FontWeight.Bold, 
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                val actionText = if (isRecording) {
+                                    "Recording armed/in progress."
+                                } else {
+                                    "Tap here to arm the recording in settings to capture data."
+                                }
+                                Text(
+                                    "$streamReason. $actionText", 
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Real-time Logic Graph Section
             if (displayLogicSignals.isNotEmpty()) {
                 val graphModifier = if (isGraphMaximized) {
@@ -311,14 +379,14 @@ fun ProtocolConsoleScreen(
                     }
 
                     Column {
-                        DataTableHeader(title, uartSplit)
+                        DataTableHeader(title, uartSplit, translationMode)
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(bottom = 16.dp)
                         ) {
                             items(
-                                items = displayTraffic, 
+                                items = groupedTraffic, 
                                 key = { it.stableId },
                                 contentType = { it::class }
                             ) { item ->
@@ -342,13 +410,19 @@ fun ProtocolConsoleScreen(
 }
 
 @Composable
-fun DataTableHeader(protocol: String, uartSplit: Boolean = false) {
+fun DataTableHeader(protocol: String, uartSplit: Boolean = false, mode: TranslationMode = TranslationMode.NORMAL) {
     val columns = when (protocol) {
         "I2C" -> listOf("Timestamp", "Addr", "Op", "Status", "Data")
         "SPI" -> listOf("Timestamp", "MOSI", "MISO")
         "CAN" -> listOf("Timestamp", "ID", "DLC", "Data")
         "UART" -> if (uartSplit) listOf("Timestamp", "RX", "TX") else listOf("Timestamp", "Dir", "Data")
-        "Digital IO" -> listOf("Timestamp", "Pin", "State")
+        "Digital IO" -> {
+            if (mode == TranslationMode.BINARY_MSB) {
+                listOf("Time", "8", "7", "6", "5", "4", "3", "2", "1")
+            } else {
+                listOf("Time", "1", "2", "3", "4", "5", "6", "7", "8")
+            }
+        }
         "Raw Data" -> listOf("#", "Timestamp", "Payload")
         else -> listOf("Timestamp", "Data")
     }
@@ -363,8 +437,8 @@ fun DataTableHeader(protocol: String, uartSplit: Boolean = false) {
             Text(
                 text = col,
                 modifier = Modifier
-                    .weight(if (col in WIDE_COLUMNS) 2f else if (col == "#") 0.5f else 1f)
-                    .padding(end = 8.dp),
+                    .weight(if (col in WIDE_COLUMNS) 2f else if (col == "#") 0.5f else if (protocol == "Digital IO" && col != "Time") 0.5f else 1f)
+                    .padding(end = 4.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -374,7 +448,7 @@ fun DataTableHeader(protocol: String, uartSplit: Boolean = false) {
     }
 }
 
-private val WIDE_COLUMNS = setOf("Data", "Payload", "Timestamp", "MOSI", "MISO", "RX", "TX")
+private val WIDE_COLUMNS = setOf("Data", "Payload", "Timestamp", "Time", "MOSI", "MISO", "RX", "TX")
 
 private val ERROR_RED = Color(0xFFE53935)
 
@@ -495,6 +569,19 @@ fun DataTableRow(
                         TableCell(text, weight = 2f, color = textColor)
                     }
                 }
+                is ProtocolData.Dio -> {
+                    val order = if (mode == TranslationMode.BINARY_MSB) (7 downTo 0) else (0..7)
+                    order.forEach { bit ->
+                        val state = data.level(bit)
+                        val text = if (mode == TranslationMode.NORMAL) {
+                            if (state) "H" else "L"
+                        } else {
+                            if (state) "1" else "0"
+                        }
+                        val color = if (state) Color(0xFF43A047) else Color(0xFFE53935)
+                        TableCell(text, weight = 0.5f, color = color)
+                    }
+                }
                 is ProtocolData.DigitalIO -> {
                     val pNumber = if (data.pin in 1..8) 9 - data.pin else data.pin
                     TableCell("P$pNumber", weight = 1f, color = MaterialTheme.colorScheme.onSurface)
@@ -547,7 +634,7 @@ fun RowScope.TableCell(
         text = text,
         modifier = modifier
             .weight(weight)
-            .padding(end = 8.dp),
+            .padding(end = 4.dp),
         color = color,
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,

@@ -14,7 +14,7 @@ enum class AppTheme {
 }
 
 enum class TranslationMode {
-    NORMAL, ASCII, MODBUS
+    NORMAL, ASCII, MODBUS, BINARY_MSB, BINARY_LSB
 }
 
 class AppPreferences(private val context: Context) {

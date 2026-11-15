@@ -32,6 +32,26 @@ val faqs = listOf(
     FaqItem("My device is disconnecting randomly.", "Ensure you are within range of the SignalBench device (usually 10-30 feet). Low battery on the SignalBench can also cause unstable BLE connections."),
     FaqItem("How do I change devices?", "Pressing the 'Back' button while on the Main Screen will return you to the Scanner screen."),
     FaqItem(
+        "What do the warnings in the Protocol Settings mean?",
+        "Warnings indicate issues with the hardware or the signal being captured:\n\n" +
+        "• Bus is faster than the rate set in the app: The target signal is changing too quickly for your selected sampling rate. Increase the sampling rate in settings.\n" +
+        "• Bus stuck low (probe unplugged?): The probe is reading 0V continuously. Check your ground and signal connections.\n" +
+        "• FPGA dropped samples / Stream overflow: Data was generated faster than it could be processed or transmitted over Bluetooth.\n" +
+        "• Capture error (CAN error, UART framing, break or parity): The protocol decoder detected invalid data, often caused by an incorrect baud rate or electrical noise.\n" +
+        "• Bad link frame / Link resynchronization: Interference or range issues caused data loss over the Bluetooth connection.\n" +
+        "• No protocol selected: You must select a protocol (I2C, SPI, UART, etc.) before data can be captured."
+    ),
+    FaqItem(
+        "What is the difference between Setup, Trigger, and Display settings?",
+        "• Setup: Configures the hardware for the active protocol (e.g., baud rate, clock polarity, sample rate).\n" +
+        "• Trigger: Configures when the SignalBench should start capturing data (e.g., rising edge, falling edge, or a specific hex pattern).\n" +
+        "• Display: Changes how the captured data is presented on your screen (e.g., translating Hex to ASCII or Modbus)."
+    ),
+    FaqItem("How do I export my captured data?", "Once you have stopped a capture, go to the Capture section in Protocol Settings and tap 'Download'. The data will be saved to your device as a CSV or binary file, depending on your export settings."),
+    FaqItem("Why does my data look like garbage or random characters?", "This usually means your Protocol Setup settings (like baud rate for UART, or CPOL/CPHA for SPI) do not match the target device. Check the target device's datasheet and adjust your settings accordingly."),
+    FaqItem("Can I view data in real-time?", "Yes. Selecting a protocol and pressing 'Start' in the Capture settings will stream data to the Protocol Console in real-time."),
+    FaqItem("How do I reset the SignalBench if it stops responding?", "Hold the power button for 10 seconds to force a hard reset. This will clear any stuck states and allow you to reconnect."),
+    FaqItem(
         "Which pins do I use? (SignalBench Device Pinout)",
         "Facing directly at the pins from left to right (Pin 1 to Pin 16):\n\n" +
         "Pin 1: PROBE1           | Pin 2: PROBE2          | Pin 3: PROBE3        | Pin 4: PROBE4 (SPI CS)\n" +

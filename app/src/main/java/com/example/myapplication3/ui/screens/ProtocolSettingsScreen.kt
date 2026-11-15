@@ -371,7 +371,12 @@ private fun DisplaySection(title: String, viewModel: MainViewModel, protocolColo
     var text by remember(pattern) { mutableStateOf(pattern) }
 
     SettingsSection(title = "Display", icon = Icons.Default.Visibility, tint = protocolColor) {
-        ChipRow("Translation", TranslationMode.entries, mode, protocolColor = protocolColor, optionText = { it.name }) {
+        val translationModes = if (title == "Digital IO") {
+            listOf(TranslationMode.NORMAL, TranslationMode.BINARY_MSB, TranslationMode.BINARY_LSB)
+        } else {
+            listOf(TranslationMode.NORMAL, TranslationMode.ASCII, TranslationMode.MODBUS)
+        }
+        ChipRow("Translation", translationModes, mode, protocolColor = protocolColor, optionText = { if (it.name.startsWith("BINARY")) it.name.replace("_", " ") else it.name }) {
             viewModel.setTranslationMode(title, it)
         }
         OutlinedTextField(
