@@ -169,6 +169,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _digitalIoTraffic = MutableStateFlow<List<ProtocolData.DigitalIO>>(emptyList())
     val digitalIoTraffic: StateFlow<List<ProtocolData.DigitalIO>> = _digitalIoTraffic
+    // DIO table items waiting for the next graph tick, oldest first. A DIO record becomes one item
+    // per pin, so publishing per item rebuilt the table ~900x/s on a fast clock and starved the UI.
+    private val pendingDioTraffic = ArrayDeque<ProtocolData.DigitalIO>()
 
     private val _canTraffic = MutableStateFlow<List<ProtocolData.CAN>>(emptyList())
     val canTraffic: StateFlow<List<ProtocolData.CAN>> = _canTraffic
@@ -502,7 +505,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (data) {
             is ProtocolData.I2C -> _i2cTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.SPI -> _spiTraffic.update { (listOf(data) + it).take(200) }
-            is ProtocolData.DigitalIO -> _digitalIoTraffic.update { (listOf(data) + it).take(200) }
+            is ProtocolData.DigitalIO -> {
+                pendingDioTraffic.addLast(data)
+                if (pendingDioTraffic.size > TRAFFIC_ROWS) pendingDioTraffic.removeFirst()
+            }
             is ProtocolData.CAN -> _canTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.UART -> _uartTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.Battery -> _batteryStatus.value = data
@@ -777,6 +783,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun tickLogicGraphs() {
         tickDioTrace(System.currentTimeMillis())
+        flushDioTraffic()
 
         _i2cSclStates.update { (it + latestI2cScl).takeLast(MAX_GRAPH_POINTS) }
         _i2cSdaStates.update { (it + latestI2cSda).takeLast(MAX_GRAPH_POINTS) }
@@ -805,6 +812,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         dioEndUs = newEnd
         _dioTrace.value = if (dioTraceDirty) dioTraceBuffer.snapshot(newEnd) else _dioTrace.value.withEnd(newEnd)
         dioTraceDirty = false
+    }
+
+    /** Publishes the DIO table items queued since the last tick, newest first. */
+    private fun flushDioTraffic() {
+        if (pendingDioTraffic.isEmpty()) return
+        val batch = pendingDioTraffic.reversed()
+        pendingDioTraffic.clear()
+        _digitalIoTraffic.update { (batch + it).take(TRAFFIC_ROWS) }
     }
 
     /** One DIO record into the graph trace; [nowMs] is when it arrived. */
@@ -908,6 +923,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _i2cTraffic.value = emptyList()
         _spiTraffic.value = emptyList()
         _digitalIoTraffic.value = emptyList()
+        pendingDioTraffic.clear()
         _canTraffic.value = emptyList()
         _uartTraffic.value = emptyList()
         _rawTraffic.value = emptyList()
@@ -1033,6 +1049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             "Digital IO" -> {
                 _digitalIoTraffic.value = emptyList()
+        pendingDioTraffic.clear()
                 resetDioTrace()
             }
             "CAN" -> _canTraffic.value = emptyList()
@@ -1284,6 +1301,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val RECORD_POLL_MS = 500L
         const val GRAPH_TICK_MS = 50L
         const val MAX_GRAPH_POINTS = 500
+        const val TRAFFIC_ROWS = 200
         const val LINK_LOG_TAG = "SbLink"
         val SIM_LOOP_FILES = setOf("can.txt", "uart.txt", "dio.txt", "i2c.txt", "spi.txt")
     }
