@@ -3,6 +3,7 @@ package com.example.myapplication3.ui.screens
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -14,16 +15,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,11 +50,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.myapplication3.data.datastore.TranslationMode
 import com.example.myapplication3.ui.MainViewModel
+import com.example.myapplication3.ui.components.ProtocolPinLayoutCard
+import com.example.myapplication3.ui.theme.getProtocolColor
 import com.example.myapplication3.v5.CanSettings
 import com.example.myapplication3.v5.DioEdge
 import com.example.myapplication3.v5.DioSettings
@@ -74,7 +83,9 @@ private const val MAX_RATE_HZ = 16_777_215
 @Composable
 fun ProtocolSettingsScreen(title: String, viewModel: MainViewModel, onBack: () -> Unit) {
     val protocol = remember(title) { Protocol.fromLabel(title) } // null for Raw Data
+    val protocolColor = getProtocolColor(title)
     val snackbarHostState = remember { SnackbarHostState() }
+    var showHelpDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.lastCommandMessage.filterNotNull().collectLatest { message ->
@@ -96,9 +107,16 @@ fun ProtocolSettingsScreen(title: String, viewModel: MainViewModel, onBack: () -
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
+                actions = {
+                    IconButton(onClick = { showHelpDialog = true }) {
+                        Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = "Settings Help")
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    containerColor = protocolColor.copy(alpha = 0.15f),
+                    titleContentColor = protocolColor,
+                    navigationIconContentColor = protocolColor,
+                    actionIconContentColor = protocolColor
                 )
             )
         }
@@ -111,26 +129,42 @@ fun ProtocolSettingsScreen(title: String, viewModel: MainViewModel, onBack: () -
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(24.dp)
         ) {
+            PinLayoutSection(protocol, viewModel)
             if (protocol != null) {
-                CaptureSection(protocol, viewModel)
-                if (protocol != Protocol.DIO) SetupSection(protocol, viewModel)
-                TriggerSection(protocol, viewModel)
-                WarningsSection(viewModel)
+                CaptureSection(protocol, viewModel, protocolColor)
+                if (protocol != Protocol.DIO) SetupSection(protocol, viewModel, protocolColor)
+                TriggerSection(protocol, viewModel, protocolColor)
+                WarningsSection(viewModel, protocolColor)
             }
-            DisplaySection(title, viewModel)
+            DisplaySection(title, viewModel, protocolColor)
         }
+    }
+
+    if (showHelpDialog) {
+        ProtocolSettingsHelpDialog(title = title, protocolColor = protocolColor, onDismiss = { showHelpDialog = false })
     }
 }
 
 @Composable
-private fun CaptureSection(protocol: Protocol, viewModel: MainViewModel) {
+private fun PinLayoutSection(protocol: Protocol?, viewModel: MainViewModel) {
+    val allSettings by viewModel.settings.collectAsStateWithLifecycle()
+    val uartIface = if (protocol == Protocol.UART) allSettings.uart.iface else null
+
+    ProtocolPinLayoutCard(
+        protocol = protocol,
+        uartInterface = uartIface
+    )
+}
+
+@Composable
+private fun CaptureSection(protocol: Protocol, viewModel: MainViewModel, protocolColor: Color) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val streaming by viewModel.streaming.collectAsStateWithLifecycle()
     val recordState by viewModel.recordState.collectAsStateWithLifecycle()
     val recordStatus by viewModel.recordStatusText.collectAsStateWithLifecycle()
     val estimate = remember(settings, protocol) { viewModel.estimateFor(protocol) }
 
-    SettingsSection(title = "Capture", icon = Icons.Default.FiberManualRecord) {
+    SettingsSection(title = "Capture", icon = Icons.Default.FiberManualRecord, tint = protocolColor) {
         if (estimate.streamAllowed) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -141,7 +175,7 @@ private fun CaptureSection(protocol: Protocol, viewModel: MainViewModel) {
                 if (streaming) {
                     OutlinedButton(onClick = { viewModel.stopStream() }) { Text("Stop") }
                 } else {
-                    Button(onClick = { viewModel.startStream() }) { Text("Start") }
+                    Button(onClick = { viewModel.startStream() }, colors = ButtonDefaults.buttonColors(containerColor = protocolColor)) { Text("Start") }
                 }
             }
         } else {
@@ -153,7 +187,7 @@ private fun CaptureSection(protocol: Protocol, viewModel: MainViewModel) {
                 recordState == RecordFlow.State.Recording ||
                 recordState is RecordFlow.State.Downloading
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { viewModel.armRecording() }, enabled = !busy) { Text("Arm") }
+                Button(onClick = { viewModel.armRecording() }, enabled = !busy, colors = ButtonDefaults.buttonColors(containerColor = protocolColor)) { Text("Arm") }
                 OutlinedButton(onClick = { viewModel.stopCapture() }, enabled = busy) { Text("Stop") }
                 OutlinedButton(
                     onClick = { viewModel.downloadRecording() },
@@ -165,41 +199,41 @@ private fun CaptureSection(protocol: Protocol, viewModel: MainViewModel) {
 }
 
 @Composable
-private fun SetupSection(protocol: Protocol, viewModel: MainViewModel) {
+private fun SetupSection(protocol: Protocol, viewModel: MainViewModel, protocolColor: Color) {
     val all by viewModel.settings.collectAsStateWithLifecycle()
     val saved = all.forProtocol(protocol)
     var draft by remember(saved) { mutableStateOf(saved) }
 
-    SettingsSection(title = "Setup", icon = Icons.Default.Tune) {
+    SettingsSection(title = "Setup", icon = Icons.Default.Tune, tint = protocolColor) {
         when (val d = draft) {
             is I2cSettings -> NumberField("Bus speed (Hz)", d.clockHz) { draft = d.copy(clockHz = it) }
             is SpiSettings -> {
-                ChipRow("Mode", listOf(0, 1, 2, 3), d.mode) { draft = d.copy(mode = it) }
-                ChipRow("Bit order", listOf(false, true), d.lsbFirst, { if (it) "LSB" else "MSB" }) {
+                ChipRow("Mode", listOf(0, 1, 2, 3), d.mode, protocolColor = protocolColor) { draft = d.copy(mode = it) }
+                ChipRow("Bit order", listOf(false, true), d.lsbFirst, protocolColor = protocolColor, optionText = { if (it) "LSB" else "MSB" }) {
                     draft = d.copy(lsbFirst = it)
                 }
-                ChipRow("CS active", listOf(false, true), d.csActiveHigh, { if (it) "High" else "Low" }) {
+                ChipRow("CS active", listOf(false, true), d.csActiveHigh, protocolColor = protocolColor, optionText = { if (it) "High" else "Low" }) {
                     draft = d.copy(csActiveHigh = it)
                 }
                 NumberField("Clock (Hz)", d.clockHz) { draft = d.copy(clockHz = it) }
             }
-            is CanSettings -> ChipRow("Bitrate", CanSettings.BITRATES, d.bitrate, ::rateLabel) {
+            is CanSettings -> ChipRow("Bitrate", CanSettings.BITRATES, d.bitrate, protocolColor = protocolColor, optionText = ::rateLabel) {
                 draft = d.copy(bitrate = it)
             }
             is UartSettings -> {
-                ChipRow("Interface", UartInterface.entries, d.iface, { it.label }) { draft = d.copy(iface = it) }
+                ChipRow("Interface", UartInterface.entries, d.iface, protocolColor = protocolColor, optionText = { it.label }) { draft = d.copy(iface = it) }
                 NumberField("Baud", d.baud) { draft = d.copy(baud = it) }
-                ChipRow("Data bits", UartSettings.DATA_BITS.toList(), d.dataBits) { draft = d.copy(dataBits = it) }
-                ChipRow("Parity", UartParity.entries, d.parity, { it.name.lowercase().replaceFirstChar(Char::uppercase) }) {
+                ChipRow("Data bits", UartSettings.DATA_BITS.toList(), d.dataBits, protocolColor = protocolColor) { draft = d.copy(dataBits = it) }
+                ChipRow("Parity", UartParity.entries, d.parity, protocolColor = protocolColor, optionText = { it.name.lowercase().replaceFirstChar(Char::uppercase) }) {
                     draft = d.copy(parity = it)
                 }
-                ChipRow("Stop bits", listOf(1, 2), d.stopBits) { draft = d.copy(stopBits = it) }
+                ChipRow("Stop bits", listOf(1, 2), d.stopBits, protocolColor = protocolColor) { draft = d.copy(stopBits = it) }
             }
             DioSettings -> Unit
         }
         val error = setupError(draft)
         error?.let { ErrorText(it) }
-        Button(onClick = { viewModel.updateSettings(draft) }, enabled = error == null && draft != saved) {
+        Button(onClick = { viewModel.updateSettings(draft) }, enabled = error == null && draft != saved, colors = ButtonDefaults.buttonColors(containerColor = protocolColor)) {
             Text("Apply")
         }
     }
@@ -219,7 +253,7 @@ private fun rateLabel(bitrate: Int): String =
     if (bitrate >= 1_000_000) "${bitrate / 1_000_000}M" else "${bitrate / 1000}k"
 
 @Composable
-private fun TriggerSection(protocol: Protocol, viewModel: MainViewModel) {
+private fun TriggerSection(protocol: Protocol, viewModel: MainViewModel, protocolColor: Color) {
     val triggers by viewModel.triggers.collectAsStateWithLifecycle()
     val all by viewModel.settings.collectAsStateWithLifecycle()
     val saved = triggers[protocol] ?: TriggerConfig.None
@@ -240,40 +274,42 @@ private fun TriggerSection(protocol: Protocol, viewModel: MainViewModel) {
     }
     val error = if (draft == null) "Not valid hex" else TriggerEncoder.validate(protocol, draft)
 
-    SettingsSection(title = "Trigger", icon = Icons.Default.Bolt) {
+    SettingsSection(title = "Trigger", icon = Icons.Default.Bolt, tint = protocolColor) {
         when (protocol) {
             Protocol.DIO -> {
-                DioSettings.CHANNEL_BITS.forEach { bit ->
-                    DioEdgeRow(DioSettings.channelName(bit), edges[bit] ?: DioEdge.OFF) {
+                DioSettings.CHANNEL_BITS.sortedDescending().forEach { bit ->
+                    val pNumber = 8 - bit
+                    DioEdgeRow("P$pNumber", edges[bit] ?: DioEdge.OFF) {
                         edges = edges + (bit to it)
                     }
                 }
                 Text(
-                    "${DioSettings.channelName(DioSettings.UNAVAILABLE_BIT)} (pin 2): not available",
+                    "PROBE7 / P7 (pin 7): not available",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline
                 )
             }
             Protocol.CAN -> {
                 HexField("ID (hex), blank = off", text) { text = it }
-                ChipRow("ID type", listOf(false, true), extended, { if (it) "Extended" else "Standard" }) {
+                ChipRow("ID type", listOf(false, true), extended, protocolColor = protocolColor, optionText = { if (it) "Extended" else "Standard" }) {
                     extended = it
                 }
             }
             Protocol.I2C -> HexField("Address (hex), blank = off", text) { text = it }
             Protocol.SPI -> {
                 HexField("Bytes (hex), blank = off", text) { text = it }
-                LineChips("MOSI", "MISO", line) { line = it }
+                LineChips("MOSI", "MISO", line, protocolColor = protocolColor) { line = it }
             }
             Protocol.UART -> {
                 HexField("Bytes (hex), blank = off", text) { text = it }
-                if (all.uart.iface.hasLinePicker) LineChips("RX", "TX", line) { line = it }
+                if (all.uart.iface.hasLinePicker) LineChips("RX", "TX", line, protocolColor = protocolColor) { line = it }
             }
         }
         error?.let { ErrorText(it) }
         Button(
             onClick = { draft?.let { viewModel.updateTrigger(protocol, it) } },
-            enabled = error == null && draft != saved
+            enabled = error == null && draft != saved,
+            colors = ButtonDefaults.buttonColors(containerColor = protocolColor)
         ) { Text("Save") }
     }
 }
@@ -286,8 +322,8 @@ private fun triggerText(t: TriggerConfig): String = when (t) {
 }
 
 @Composable
-private fun LineChips(first: String, second: String, selected: Line, onSelect: (Line) -> Unit) {
-    ChipRow("Line", listOf(Line.RX_OR_MOSI, Line.TX_OR_MISO), selected, { if (it == Line.RX_OR_MOSI) first else second }, onSelect)
+private fun LineChips(first: String, second: String, selected: Line, protocolColor: Color = MaterialTheme.colorScheme.primary, onSelect: (Line) -> Unit) {
+    ChipRow("Line", listOf(Line.RX_OR_MOSI, Line.TX_OR_MISO), selected, protocolColor = protocolColor, optionText = { if (it == Line.RX_OR_MOSI) first else second }, onSelect = onSelect)
 }
 
 @Composable
@@ -314,28 +350,28 @@ private fun DioEdgeRow(name: String, edge: DioEdge, onSelect: (DioEdge) -> Unit)
 }
 
 @Composable
-private fun WarningsSection(viewModel: MainViewModel) {
+private fun WarningsSection(viewModel: MainViewModel, protocolColor: Color) {
     val fpgaErrors by viewModel.fpgaErrors.collectAsStateWithLifecycle()
     val mcuErrors by viewModel.mcuErrors.collectAsStateWithLifecycle()
     val warnings = fpgaErrors + mcuErrors
     if (warnings.isEmpty()) return
 
-    SettingsSection(title = "Warnings", icon = Icons.Default.Warning) {
+    SettingsSection(title = "Warnings", icon = Icons.Default.Warning, tint = protocolColor) {
         warnings.forEach { ErrorText(it) }
     }
 }
 
 /** The settings the old popup held. */
 @Composable
-private fun DisplaySection(title: String, viewModel: MainViewModel) {
+private fun DisplaySection(title: String, viewModel: MainViewModel, protocolColor: Color) {
     val modeFlow = remember(title) { viewModel.getTranslationMode(title) }
     val patternFlow = remember(title) { viewModel.getTriggerPattern(title) }
     val mode by modeFlow.collectAsState(TranslationMode.NORMAL)
     val pattern by patternFlow.collectAsState("")
     var text by remember(pattern) { mutableStateOf(pattern) }
 
-    SettingsSection(title = "Display", icon = Icons.Default.Visibility) {
-        ChipRow("Translation", TranslationMode.entries, mode, { it.name }) {
+    SettingsSection(title = "Display", icon = Icons.Default.Visibility, tint = protocolColor) {
+        ChipRow("Translation", TranslationMode.entries, mode, protocolColor = protocolColor, optionText = { it.name }) {
             viewModel.setTranslationMode(title, it)
         }
         OutlinedTextField(
@@ -347,7 +383,11 @@ private fun DisplaySection(title: String, viewModel: MainViewModel) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
-        Button(onClick = { viewModel.setTriggerPattern(title, text) }, enabled = text != pattern) {
+        Button(
+            onClick = { viewModel.setTriggerPattern(title, text) },
+            enabled = text != pattern,
+            colors = ButtonDefaults.buttonColors(containerColor = protocolColor)
+        ) {
             Text("Save")
         }
     }
@@ -359,6 +399,7 @@ private fun <T> ChipRow(
     label: String,
     options: List<T>,
     selected: T,
+    protocolColor: Color = MaterialTheme.colorScheme.primary,
     optionText: (T) -> String = { it.toString() },
     onSelect: (T) -> Unit
 ) {
@@ -369,7 +410,11 @@ private fun <T> ChipRow(
                 FilterChip(
                     selected = option == selected,
                     onClick = { onSelect(option) },
-                    label = { Text(optionText(option)) }
+                    label = { Text(optionText(option)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = protocolColor.copy(alpha = 0.25f),
+                        selectedLabelColor = protocolColor
+                    )
                 )
             }
         }
@@ -402,4 +447,121 @@ private fun HexField(label: String, value: String, onValue: (String) -> Unit) {
 @Composable
 private fun ErrorText(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+private fun ProtocolSettingsHelpDialog(title: String, protocolColor: Color, onDismiss: () -> Unit) {
+    val protocol = remember(title) { Protocol.fromLabel(title) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("$title Settings Guide") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                HelpSection(title = "Setup Settings", tint = protocolColor) {
+                    when (protocol) {
+                        Protocol.SPI -> {
+                            HelpItem("Mode 0 (CPOL=0, CPHA=0)", "Clock idles LOW; data sampled on leading rising edge.")
+                            HelpItem("Mode 1 (CPOL=0, CPHA=1)", "Clock idles LOW; data sampled on trailing falling edge.")
+                            HelpItem("Mode 2 (CPOL=1, CPHA=0)", "Clock idles HIGH; data sampled on leading falling edge.")
+                            HelpItem("Mode 3 (CPOL=1, CPHA=1)", "Clock idles HIGH; data sampled on trailing rising edge.")
+                            HelpItem("Bit Order (MSB / LSB)", "MSB sends most-significant bit first (standard). LSB sends least-significant bit first.")
+                            HelpItem("CS Active (Low / High)", "Active Low pulls Chip Select LOW during transfers (standard). Active High pulls CS HIGH.")
+                            HelpItem("Clock (Hz)", "SPI bus clock frequency in Hz (up to 16.77 MHz).")
+                        }
+                        Protocol.I2C -> {
+                            HelpItem("Bus Speed (Hz)", "SCL clock rate. Standard Mode is 100,000 Hz (100 kHz). Fast Mode is 400,000 Hz (400 kHz).")
+                        }
+                        Protocol.CAN -> {
+                            HelpItem("Bitrate", "CAN bus speed (125k, 250k, 500k, 1M bps). Must match connected CAN bus network.")
+                        }
+                        Protocol.UART -> {
+                            HelpItem("Interface", "Physical standard: RS-232, RS-485 (single line), or TTL (logic level).")
+                            HelpItem("Baud", "Baud rate in bits per second (e.g., 9600, 115200).")
+                            HelpItem("Data Bits", "Number of data bits per character frame (typically 8 bits).")
+                            HelpItem("Parity", "Error check mode: None, Even, Odd, Mark, or Space.")
+                            HelpItem("Stop Bits", "Number of stop bits ending a character frame (1 or 2).")
+                        }
+                        Protocol.DIO -> {
+                            HelpItem("Digital Channels", "Channels map to hardware pins IDC1 to IDC8 (pin 2 is unavailable).")
+                        }
+                        null -> {
+                            HelpItem("Raw Capture", "Monitors raw line logic levels directly from SignalBench hardware probes.")
+                        }
+                    }
+                }
+
+                HelpSection(title = "Capture Modes", tint = protocolColor) {
+                    HelpItem("Streaming", "Live continuous data stream over BLE for rates within Bluetooth bandwidth limits.")
+                    HelpItem("Arm / Record", "Hardware buffer recording. Captures high-speed traffic directly to buffer memory for download.")
+                }
+
+                HelpSection(title = "Hardware Triggers", tint = protocolColor) {
+                    when (protocol) {
+                        Protocol.SPI -> {
+                            HelpItem("Bytes (hex) & Line", "Hex byte pattern on MOSI or MISO line that auto-starts hardware buffer recording.")
+                        }
+                        Protocol.I2C -> {
+                            HelpItem("Address (hex)", "Target I2C slave address (7-bit or 8-bit hex) to trigger buffer recording.")
+                        }
+                        Protocol.CAN -> {
+                            HelpItem("ID (hex) & Type", "CAN frame ID (Hex) and frame type (Standard 11-bit or Extended 29-bit) to trigger capture.")
+                        }
+                        Protocol.UART -> {
+                            HelpItem("Bytes (hex) & Line", "Hex byte sequence on RX or TX line that triggers recording.")
+                        }
+                        Protocol.DIO -> {
+                            HelpItem("Pin Edges", "Configures edge detection (Rising, Falling, or Both) per pin to auto-trigger recording.")
+                        }
+                        null -> {
+                            HelpItem("Raw Triggers", "Triggers are handled via protocol-specific channels.")
+                        }
+                    }
+                }
+
+                HelpSection(title = "Display & Auto-Record", tint = protocolColor) {
+                    HelpItem("Translation View", "Decodes hex byte payloads into ASCII text strings or MODBUS frame fields.")
+                    HelpItem("Auto-record pattern", "Software pattern watcher. Automatically triggers and saves a 1 KB log when matched.")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        }
+    )
+}
+
+@Composable
+private fun HelpSection(title: String, tint: Color = MaterialTheme.colorScheme.primary, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = tint
+        )
+        content()
+    }
+}
+
+@Composable
+private fun HelpItem(label: String, description: String) {
+    Column(modifier = Modifier.padding(start = 4.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }

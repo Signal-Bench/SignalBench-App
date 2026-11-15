@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,6 +32,7 @@ import com.example.myapplication3.ui.MainViewModel
 fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit, onNavigateToHelp: () -> Unit) {
     val currentTheme by viewModel.themeState.collectAsStateWithLifecycle()
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val adaptiveAnimationsEnabled by viewModel.adaptiveAnimationsEnabled.collectAsStateWithLifecycle()
     val isDevModeUnlocked by viewModel.isDevModeUnlocked.collectAsStateWithLifecycle()
     val isMockModeEnabled by viewModel.isMockModeEnabled.collectAsStateWithLifecycle()
     val isBleBypassEnabled by viewModel.isBleBypassEnabled.collectAsStateWithLifecycle()
@@ -114,6 +116,19 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit, onNavigateToHel
                         )
                     }
                 )
+                if (animationsEnabled) {
+                    ListItem(
+                        headlineContent = { Text("Adaptive Animation") },
+                        supportingContent = { Text("Automatically speed up pop-in animations when data is received quickly.") },
+                        trailingContent = {
+                            Switch(
+                                checked = adaptiveAnimationsEnabled,
+                                onCheckedChange = { viewModel.setAdaptiveAnimationsEnabled(it) }
+                            )
+                        },
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+                }
             }
 
             // Logging & Export Section
@@ -305,12 +320,17 @@ fun SettingsScreen(viewModel: MainViewModel, onBack: () -> Unit, onNavigateToHel
 }
 
 @Composable
-fun SettingsSection(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, content: @Composable ColumnScope.() -> Unit) {
+fun SettingsSection(
+    title: String,
+    icon: ImageVector,
+    tint: Color = MaterialTheme.colorScheme.primary,
+    content: @Composable ColumnScope.() -> Unit
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
             Spacer(modifier = Modifier.width(8.dp))
-            Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text(text = title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = tint)
         }
         Card(
             modifier = Modifier.fillMaxWidth(),

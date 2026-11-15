@@ -35,6 +35,7 @@ class AppPreferences(private val context: Context) {
         val RUN_IN_BACKGROUND_KEY = booleanPreferencesKey("run_in_background")
         
         val ANIMATIONS_ENABLED_KEY = booleanPreferencesKey("animations_enabled")
+        val ADAPTIVE_ANIMATIONS_ENABLED_KEY = booleanPreferencesKey("adaptive_animations_enabled")
         
         // Protocol specific translation modes
         fun translationModeKey(protocol: String) = stringPreferencesKey("${protocol}_translation_mode")
@@ -86,6 +87,10 @@ class AppPreferences(private val context: Context) {
 
     val animationsEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
         preferences[ANIMATIONS_ENABLED_KEY] ?: true
+    }
+
+    val adaptiveAnimationsEnabled: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences[ADAPTIVE_ANIMATIONS_ENABLED_KEY] ?: true
     }
 
     fun getTranslationMode(protocol: String): Flow<TranslationMode> = context.dataStore.data.map { preferences ->
@@ -162,6 +167,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setAnimationsEnabled(enabled: Boolean) {
         context.dataStore.edit { preferences ->
             preferences[ANIMATIONS_ENABLED_KEY] = enabled
+        }
+    }
+
+    suspend fun setAdaptiveAnimationsEnabled(enabled: Boolean) {
+        context.dataStore.edit { preferences ->
+            preferences[ADAPTIVE_ANIMATIONS_ENABLED_KEY] = enabled
         }
     }
 

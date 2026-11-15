@@ -82,6 +82,7 @@ fun ProtocolConsoleScreen(
     val isRecording = isRecordingMap[title] ?: false
     
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
+    val adaptiveAnimationsEnabled by viewModel.adaptiveAnimationsEnabled.collectAsStateWithLifecycle()
     
     val translationMode by viewModel.getTranslationMode(title).collectAsState(TranslationMode.NORMAL)
 
@@ -298,6 +299,17 @@ fun ProtocolConsoleScreen(
                         Text("WAITING FOR DATA...", color = MaterialTheme.colorScheme.outline, fontWeight = FontWeight.Bold)
                     }
                 } else {
+                    val packetRateHz = remember(displayTraffic) {
+                        if (displayTraffic.size < 2) 0f
+                        else {
+                            val sampleSize = minOf(10, displayTraffic.size)
+                            val newestTs = displayTraffic[0].timestamp
+                            val oldestTs = displayTraffic[sampleSize - 1].timestamp
+                            val dtMs = newestTs - oldestTs
+                            if (dtMs > 0) (sampleSize - 1) * 1000f / dtMs else 100f
+                        }
+                    }
+
                     Column {
                         DataTableHeader(title, uartSplit)
                         LazyColumn(
@@ -310,7 +322,15 @@ fun ProtocolConsoleScreen(
                                 key = { it.stableId },
                                 contentType = { it::class }
                             ) { item ->
-                                DataTableRow(item, dateFormat, translationMode, animationsEnabled, uartSplit)
+                                DataTableRow(
+                                    data = item,
+                                    dateFormat = dateFormat,
+                                    mode = translationMode,
+                                    animationsEnabled = animationsEnabled,
+                                    adaptiveAnimationsEnabled = adaptiveAnimationsEnabled,
+                                    packetRateHz = packetRateHz,
+                                    uartSplit = uartSplit
+                                )
                             }
                         }
                     }
@@ -342,7 +362,9 @@ fun DataTableHeader(protocol: String, uartSplit: Boolean = false) {
         columns.forEach { col ->
             Text(
                 text = col,
-                modifier = Modifier.weight(if (col in WIDE_COLUMNS) 2f else if (col == "#") 0.5f else 1f),
+                modifier = Modifier
+                    .weight(if (col in WIDE_COLUMNS) 2f else if (col == "#") 0.5f else 1f)
+                    .padding(end = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -378,28 +400,57 @@ private fun withProblem(data: String, problem: String?): String =
     if (problem == null) data else if (data.isEmpty()) problem else "$data · $problem"
 
 @Composable
-fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: TranslationMode, animationsEnabled: Boolean = true, uartSplit: Boolean = false) {
+fun DataTableRow(
+    data: ProtocolData,
+    dateFormat: SimpleDateFormat,
+    mode: TranslationMode,
+    animationsEnabled: Boolean = true,
+    adaptiveAnimationsEnabled: Boolean = true,
+    packetRateHz: Float = 0f,
+    uartSplit: Boolean = false
+) {
     val timeStr = remember(data) { BoardClock.timeText(data, dateFormat) }
     
-    var isVisible by remember { mutableStateOf(!animationsEnabled) }
+    val startsVisible = !animationsEnabled || (adaptiveAnimationsEnabled && packetRateHz > 15f)
+    var isVisible by remember { mutableStateOf(startsVisible) }
+    
     LaunchedEffect(animationsEnabled) {
-        if(animationsEnabled) isVisible = true
+        if (animationsEnabled) isVisible = true
+    }
+    
+    val stiffness = remember(animationsEnabled, adaptiveAnimationsEnabled, packetRateHz) {
+        if (!adaptiveAnimationsEnabled) {
+            Spring.StiffnessLow
+        } else when {
+            packetRateHz > 12f -> 50000f
+            packetRateHz > 5f -> Spring.StiffnessHigh
+            packetRateHz > 2f -> Spring.StiffnessMedium
+            else -> Spring.StiffnessLow
+        }
     }
     
     val alpha = if (animationsEnabled) {
-        animateFloatAsState(
-            targetValue = if (isVisible) 1f else 0f,
-            animationSpec = spring(stiffness = Spring.StiffnessLow),
-            label = "rowAlpha"
-        ).value
+        if (adaptiveAnimationsEnabled && packetRateHz > 20f) {
+            1f
+        } else {
+            animateFloatAsState(
+                targetValue = if (isVisible) 1f else 0f,
+                animationSpec = spring(stiffness = stiffness),
+                label = "rowAlpha"
+            ).value
+        }
     } else 1f
     
     val scale = if (animationsEnabled) {
-        animateFloatAsState(
-            targetValue = if (isVisible) 1f else 0.95f,
-            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessLow),
-            label = "rowScale"
-        ).value
+        if (adaptiveAnimationsEnabled && packetRateHz > 20f) {
+            1f
+        } else {
+            animateFloatAsState(
+                targetValue = if (isVisible) 1f else 0.95f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = stiffness),
+                label = "rowScale"
+            ).value
+        }
     } else 1f
 
     Column(modifier = Modifier.alpha(alpha).scale(scale)) {
@@ -445,7 +496,8 @@ fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: Transla
                     }
                 }
                 is ProtocolData.DigitalIO -> {
-                    TableCell(data.pin.toString(), weight = 1f, color = MaterialTheme.colorScheme.onSurface)
+                    val pNumber = if (data.pin in 1..8) 9 - data.pin else data.pin
+                    TableCell("P$pNumber", weight = 1f, color = MaterialTheme.colorScheme.onSurface)
                     TableCell(if (data.state) "HIGH" else "LOW", weight = 1f, color = if (data.state) Color(0xFF43A047) else Color(0xFFE53935))
                 }
                 is ProtocolData.Raw -> {
@@ -485,10 +537,17 @@ fun DataTableRow(data: ProtocolData, dateFormat: SimpleDateFormat, mode: Transla
 }
 
 @Composable
-fun RowScope.TableCell(text: String, weight: Float, color: Color) {
+fun RowScope.TableCell(
+    text: String,
+    weight: Float,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
     Text(
         text = text,
-        modifier = Modifier.weight(weight),
+        modifier = modifier
+            .weight(weight)
+            .padding(end = 8.dp),
         color = color,
         fontSize = 10.sp,
         fontFamily = FontFamily.Monospace,

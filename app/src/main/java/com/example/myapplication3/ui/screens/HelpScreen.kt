@@ -18,11 +18,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.myapplication3.ui.components.DevicePinoutVisual
 
 data class FaqItem(val question: String, val answer: String)
 
 val faqs = listOf(
-
     FaqItem("How do I connect to my SignalBench?", "Ensure your SignalBench is powered on (Hold the power button until the button glows red) and not connected to any other bluetooth devices. Use the Scanner screen to find and select your device to connect."),
     FaqItem("What protocols are supported?", "Currently, SignalBench supports I2C, SPI, Digital IO, CAN, and UART. You can also view raw hex data."),
     FaqItem("How does auto-recording work?", "Set a Hex Pattern in the Protocol Settings (gear icon on the Protocol Console). The app will automatically start recording data once that pattern is detected."),
@@ -31,9 +31,15 @@ val faqs = listOf(
     FaqItem("Why is my battery showing a question mark?", "This means the fuel gauge on the SignalBench device is currently unavailable or disconnected. Ensure the battery is properly seated."),
     FaqItem("My device is disconnecting randomly.", "Ensure you are within range of the SignalBench device (usually 10-30 feet). Low battery on the SignalBench can also cause unstable BLE connections."),
     FaqItem("How do I change devices?", "Pressing the 'Back' button while on the Main Screen will return you to the Scanner screen."),
-    FaqItem("Which pins do I use?", "Pins from right to left (ports facing towards you): *******************************")
-
-
+    FaqItem(
+        "Which pins do I use? (SignalBench Device Pinout)",
+        "Facing directly at the pins from left to right (Pin 1 to Pin 16):\n\n" +
+        "Pin 1: PROBE1           | Pin 2: PROBE2          | Pin 3: PROBE3        | Pin 4: PROBE4 (SPI CS)\n" +
+        "Pin 5: PROBE5 (SCL/CLK) | Pin 6: PROBE6 (MISO)   | Pin 7: PROBE7 (N/A)  | Pin 8: PROBE8 (SDA/MOSI)\n" +
+        "Pin 9: RS232_TX         | Pin 10: RS232_RX       | Pin 11: GND          | Pin 12: GND\n" +
+        "Pin 13: RS485_B         | Pin 14: RS485_A        | Pin 15: CANL         | Pin 16: CANH\n\n" +
+        "Note: Pin 5 is I2C/SPI SCL/CLK, Pin 8 is I2C/SPI SDA/MOSI, Pin 6 is SPI MISO, Pin 4 is SPI CS. Pin 7 (PROBE7) is unavailable on hardware."
+    )
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -49,6 +55,13 @@ fun HelpScreen(onBack: () -> Unit) {
                 it.question.contains(searchQuery, ignoreCase = true) || 
                 it.answer.contains(searchQuery, ignoreCase = true) 
             }
+        }
+    }
+
+    val showPinoutCard = remember(searchQuery) {
+        searchQuery.isBlank() || 
+        listOf("pin", "pinout", "probe", "can", "rs232", "rs485", "gnd", "layout", "hardware").any { 
+            searchQuery.contains(it, ignoreCase = true) 
         }
     }
 
@@ -91,7 +104,7 @@ fun HelpScreen(onBack: () -> Unit) {
                 singleLine = true
             )
 
-            if (filteredFaqs.isEmpty()) {
+            if (filteredFaqs.isEmpty() && !showPinoutCard) {
                 Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Text("No results found for \"$searchQuery\"", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -100,6 +113,15 @@ fun HelpScreen(onBack: () -> Unit) {
                     contentPadding = PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
+                    if (showPinoutCard) {
+                        item {
+                            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                DevicePinoutVisual()
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                        }
+                    }
+
                     items(filteredFaqs) { faq ->
                         ExpandableFaqItem(faq)
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
@@ -143,12 +165,17 @@ fun ExpandableFaqItem(faq: FaqItem) {
         }
         
         AnimatedVisibility(visible = expanded) {
-            Text(
-                text = faq.answer,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 8.dp)
-            )
+            Column(modifier = Modifier.padding(top = 8.dp)) {
+                Text(
+                    text = faq.answer,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (faq.question.contains("pin", ignoreCase = true)) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    DevicePinoutVisual()
+                }
+            }
         }
     }
 }

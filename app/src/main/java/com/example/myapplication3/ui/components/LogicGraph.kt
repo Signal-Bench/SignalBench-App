@@ -184,7 +184,8 @@ fun SignalRow(
             val points = signal.states.takeLast(maxPoints)
             if (points.isEmpty()) return@Canvas
 
-            val stepX = width / (maxPoints - 1)
+            val numPoints = points.size
+            val stepX = if (numPoints > 1) width / (numPoints - 1) else width
             val highY = height * 0.15f
             val lowY = height * 0.85f
 
@@ -193,20 +194,24 @@ fun SignalRow(
             
             path.moveTo(0f, if (points.first()) highY else lowY)
 
-            for (i in 0 until points.size - 1) {
-                val currentIsHigh = points[i]
-                val nextIsHigh = points[i + 1]
-                
-                val currentY = if (currentIsHigh) highY else lowY
-                val nextY = if (nextIsHigh) highY else lowY
-                
-                path.lineTo(currentX + stepX, currentY)
-                
-                if (currentIsHigh != nextIsHigh) {
-                    path.lineTo(currentX + stepX, nextY)
+            if (numPoints == 1) {
+                path.lineTo(width, if (points.first()) highY else lowY)
+            } else {
+                for (i in 0 until numPoints - 1) {
+                    val currentIsHigh = points[i]
+                    val nextIsHigh = points[i + 1]
+                    
+                    val currentY = if (currentIsHigh) highY else lowY
+                    val nextY = if (nextIsHigh) highY else lowY
+                    
+                    path.lineTo(currentX + stepX, currentY)
+                    
+                    if (currentIsHigh != nextIsHigh) {
+                        path.lineTo(currentX + stepX, nextY)
+                    }
+                    
+                    currentX += stepX
                 }
-                
-                currentX += stepX
             }
 
             drawPath(

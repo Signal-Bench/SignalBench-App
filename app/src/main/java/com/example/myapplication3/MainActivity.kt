@@ -31,6 +31,7 @@ import com.example.myapplication3.ui.screens.ProtocolSettingsScreen
 import com.example.myapplication3.ui.screens.SettingsScreen
 import com.example.myapplication3.ui.screens.SplashScreen
 import com.example.myapplication3.ui.theme.MyApplication3Theme
+import com.example.myapplication3.ui.theme.getProtocolColor
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -159,7 +160,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             
             ProtocolConsoleScreen(
                 title = "I2C",
-                protocolColor = Color(0xFF7BA4C6), // Blue with a bit more white
+                protocolColor = getProtocolColor("I2C"),
                 viewModel = viewModel,
                 traffic = traffic,
                 logicSignals = listOf(
@@ -178,7 +179,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
 
             ProtocolConsoleScreen(
                 title = "SPI",
-                protocolColor = MaterialTheme.colorScheme.secondary,
+                protocolColor = getProtocolColor("SPI"),
                 viewModel = viewModel,
                 traffic = traffic,
                 logicSignals = listOf(
@@ -194,13 +195,14 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             val traffic by viewModel.digitalIoTraffic.collectAsStateWithLifecycle()
             val dioStates by viewModel.dioStates.collectAsStateWithLifecycle()
             
-            val signals = dioStates.map { (pin, states) ->
-                SignalData("D$pin", signalColors["green"]!!, states)
+            val signals = dioStates.toSortedMap(compareByDescending { it }).map { (pin, states) ->
+                val pNumber = 9 - pin
+                SignalData("P$pNumber", signalColors["green"]!!, states)
             }
 
             ProtocolConsoleScreen(
                 title = "Digital IO",
-                protocolColor = MaterialTheme.colorScheme.tertiary,
+                protocolColor = getProtocolColor("Digital IO"),
                 viewModel = viewModel,
                 traffic = traffic,
                 logicSignals = signals,
@@ -212,7 +214,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             val traffic by viewModel.canTraffic.collectAsStateWithLifecycle()
             ProtocolConsoleScreen(
                 title = "CAN",
-                protocolColor = MaterialTheme.colorScheme.error,
+                protocolColor = getProtocolColor("CAN"),
                 viewModel = viewModel,
                 traffic = traffic,
                 onOpenSettings = openProtocolSettings,
@@ -223,7 +225,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             val traffic by viewModel.uartTraffic.collectAsStateWithLifecycle()
             ProtocolConsoleScreen(
                 title = "UART",
-                protocolColor = Color(0xFF89B38D), // Green with a bit more white
+                protocolColor = getProtocolColor("UART"),
                 viewModel = viewModel,
                 traffic = traffic,
                 onOpenSettings = openProtocolSettings,
@@ -234,7 +236,7 @@ fun AppNavigation(viewModel: MainViewModel, darkTheme: Boolean) {
             val traffic by viewModel.rawTraffic.collectAsStateWithLifecycle()
             ProtocolConsoleScreen(
                 title = "Raw Data",
-                protocolColor = MaterialTheme.colorScheme.outline,
+                protocolColor = getProtocolColor("Raw Data"),
                 viewModel = viewModel,
                 traffic = traffic,
                 onOpenSettings = openProtocolSettings,

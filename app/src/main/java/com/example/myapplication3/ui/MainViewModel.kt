@@ -31,6 +31,7 @@ import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
 import com.example.myapplication3.BuildConfig
+import java.util.concurrent.ConcurrentHashMap
 import com.example.myapplication3.v5.AllSettings
 import com.example.myapplication3.v5.AppTriggerMatcher
 import com.example.myapplication3.v5.BoardClock
@@ -49,8 +50,10 @@ import com.example.myapplication3.v5.sim.SimulatedBoardLink
 import com.example.myapplication3.v5.sim.VectorFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -125,6 +128,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val animationsEnabled: StateFlow<Boolean> = appPreferences.animationsEnabled.stateIn(
+        viewModelScope,
+        SharingStarted.Eagerly,
+        true
+    )
+
+    val adaptiveAnimationsEnabled: StateFlow<Boolean> = appPreferences.adaptiveAnimationsEnabled.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
         true
@@ -219,19 +228,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _exportStatus = MutableSharedFlow<String>() 
     val exportStatus: SharedFlow<String> = _exportStatus
 
-    private val _i2cSclStates = MutableStateFlow<List<Boolean>>(List(200) { true })
+    private val defaultDioPins = (1..8).toList()
+    private val latestDioStates = ConcurrentHashMap<Int, Boolean>().apply {
+        defaultDioPins.forEach { put(it, false) }
+    }
+    private var latestI2cScl = true
+    private var latestI2cSda = true
+    private var latestSpiClk = false
+    private var latestSpiMosi = false
+    private var latestSpiMiso = false
+    private var graphTickerJob: Job? = null
+
+    private val _i2cSclStates = MutableStateFlow<List<Boolean>>(List(MAX_GRAPH_POINTS) { true })
     val i2cSclStates: StateFlow<List<Boolean>> = _i2cSclStates
-    private val _i2cSdaStates = MutableStateFlow<List<Boolean>>(List(200) { true })
+    private val _i2cSdaStates = MutableStateFlow<List<Boolean>>(List(MAX_GRAPH_POINTS) { true })
     val i2cSdaStates: StateFlow<List<Boolean>> = _i2cSdaStates
 
-    private val _spiClkStates = MutableStateFlow<List<Boolean>>(List(200) { false })
+    private val _spiClkStates = MutableStateFlow<List<Boolean>>(List(MAX_GRAPH_POINTS) { false })
     val spiClkStates: StateFlow<List<Boolean>> = _spiClkStates
-    private val _spiMosiStates = MutableStateFlow<List<Boolean>>(List(200) { false })
+    private val _spiMosiStates = MutableStateFlow<List<Boolean>>(List(MAX_GRAPH_POINTS) { false })
     val spiMosiStates: StateFlow<List<Boolean>> = _spiMosiStates
-    private val _spiMisoStates = MutableStateFlow<List<Boolean>>(List(200) { false })
+    private val _spiMisoStates = MutableStateFlow<List<Boolean>>(List(MAX_GRAPH_POINTS) { false })
     val spiMisoStates: StateFlow<List<Boolean>> = _spiMisoStates
 
-    private val _dioStates = MutableStateFlow<Map<Int, List<Boolean>>>(emptyMap())
+    private val _dioStates = MutableStateFlow<Map<Int, List<Boolean>>>(
+        defaultDioPins.associateWith { List(MAX_GRAPH_POINTS) { false } }
+    )
     val dioStates: StateFlow<Map<Int, List<Boolean>>> = _dioStates
 
     // FPGA errors byte of the latest packet (merged bits, M9).
@@ -270,6 +292,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var mockJob: Job? = null
 
     init {
+        startGraphTicker()
+
         viewModelScope.launch {
             val lastAddress = appPreferences.lastDeviceAddress.first()
             if (lastAddress != null) {
@@ -734,33 +758,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { appPreferences.setTriggerPattern(protocol, pattern) }
     }
 
+    private fun startGraphTicker() {
+        graphTickerJob?.cancel()
+        graphTickerJob = viewModelScope.launch {
+            while (currentCoroutineContext().isActive) {
+                delay(GRAPH_TICK_MS)
+                tickLogicGraphs()
+            }
+        }
+    }
+
+    private fun tickLogicGraphs() {
+        _dioStates.update { current ->
+            val updated = current.toMutableMap()
+            latestDioStates.forEach { (pin, state) ->
+                val history = updated[pin] ?: List(MAX_GRAPH_POINTS) { false }
+                updated[pin] = (history + state).takeLast(MAX_GRAPH_POINTS)
+            }
+            updated
+        }
+
+        _i2cSclStates.update { (it + latestI2cScl).takeLast(MAX_GRAPH_POINTS) }
+        _i2cSdaStates.update { (it + latestI2cSda).takeLast(MAX_GRAPH_POINTS) }
+
+        _spiClkStates.update { (it + latestSpiClk).takeLast(MAX_GRAPH_POINTS) }
+        _spiMosiStates.update { (it + latestSpiMosi).takeLast(MAX_GRAPH_POINTS) }
+        _spiMisoStates.update { (it + latestSpiMiso).takeLast(MAX_GRAPH_POINTS) }
+    }
+
     private fun updateLogicGraphs(data: ProtocolData) {
         when (data) {
             is ProtocolData.I2C -> {
+                latestI2cScl = true
+                latestI2cSda = true
                 val transitions = List(8) { Random.nextBoolean() }
-                _i2cSclStates.update { (it + transitions).takeLast(200) }
-                _i2cSdaStates.update { (it + data.data.flatMap { byte -> 
+                val sdaBits = data.data.flatMap { byte -> 
                     (7 downTo 0).map { bit -> ((byte.toInt() shr bit) and 1) != 0 }
-                }).takeLast(200) }
+                }
+                _i2cSclStates.update { (it + transitions).takeLast(MAX_GRAPH_POINTS) }
+                _i2cSdaStates.update { (it + sdaBits).takeLast(MAX_GRAPH_POINTS) }
             }
             is ProtocolData.SPI -> {
-                _spiClkStates.update { (it + List(16) { Random.nextBoolean() }).takeLast(200) }
-                _spiMosiStates.update { (it + data.mosi.flatMap { byte ->
+                latestSpiClk = false
+                latestSpiMosi = false
+                latestSpiMiso = false
+                val clkBits = List(16) { Random.nextBoolean() }
+                val mosiBits = data.mosi.flatMap { byte ->
                     (7 downTo 0).map { bit -> ((byte.toInt() shr bit) and 1) != 0 }
-                }).takeLast(200) }
-                _spiMisoStates.update { (it + data.miso.flatMap { byte ->
+                }
+                val misoBits = data.miso.flatMap { byte ->
                     (7 downTo 0).map { bit -> ((byte.toInt() shr bit) and 1) != 0 }
-                }).takeLast(200) }
+                }
+                _spiClkStates.update { (it + clkBits).takeLast(MAX_GRAPH_POINTS) }
+                _spiMosiStates.update { (it + mosiBits).takeLast(MAX_GRAPH_POINTS) }
+                _spiMisoStates.update { (it + misoBits).takeLast(MAX_GRAPH_POINTS) }
             }
             is ProtocolData.DigitalIO -> {
+                latestDioStates[data.pin] = data.state
                 _dioStates.update { current ->
-                    // Initialize pins if not present
                     val updated = current.toMutableMap()
-                    if (!updated.containsKey(data.pin)) {
-                        updated[data.pin] = List(200) { false }
-                    }
-                    val history = updated[data.pin]!!
-                    updated[data.pin] = (history + data.state).takeLast(200)
+                    val history = updated[data.pin] ?: List(MAX_GRAPH_POINTS) { false }
+                    updated[data.pin] = (history + data.state).takeLast(MAX_GRAPH_POINTS)
                     updated
                 }
             }
@@ -808,14 +866,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _canTraffic.value = emptyList()
         _uartTraffic.value = emptyList()
         _rawTraffic.value = emptyList()
-        _dioStates.value = emptyMap()
         appMatchers.values.forEach { it.reset() }
 
-        _i2cSclStates.value = List(200) { true }
-        _i2cSdaStates.value = List(200) { true }
-        _spiClkStates.value = List(200) { false }
-        _spiMosiStates.value = List(200) { false }
-        _spiMisoStates.value = List(200) { false }
+        latestDioStates.clear()
+        defaultDioPins.forEach { latestDioStates[it] = false }
+        _dioStates.value = defaultDioPins.associateWith { List(MAX_GRAPH_POINTS) { false } }
+
+        latestI2cScl = true
+        latestI2cSda = true
+        _i2cSclStates.value = List(MAX_GRAPH_POINTS) { true }
+        _i2cSdaStates.value = List(MAX_GRAPH_POINTS) { true }
+
+        latestSpiClk = false
+        latestSpiMosi = false
+        latestSpiMiso = false
+        _spiClkStates.value = List(MAX_GRAPH_POINTS) { false }
+        _spiMosiStates.value = List(MAX_GRAPH_POINTS) { false }
+        _spiMisoStates.value = List(MAX_GRAPH_POINTS) { false }
 
         rawEntryIndex = 0
     }
@@ -907,18 +974,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         when (type) {
             "I2C" -> {
                 _i2cTraffic.value = emptyList()
-                _i2cSclStates.value = List(200) { true }
-                _i2cSdaStates.value = List(200) { true }
+                latestI2cScl = true
+                latestI2cSda = true
+                _i2cSclStates.value = List(MAX_GRAPH_POINTS) { true }
+                _i2cSdaStates.value = List(MAX_GRAPH_POINTS) { true }
             }
             "SPI" -> {
                 _spiTraffic.value = emptyList()
-                _spiClkStates.value = List(200) { false }
-                _spiMosiStates.value = List(200) { false }
-                _spiMisoStates.value = List(200) { false }
+                latestSpiClk = false
+                latestSpiMosi = false
+                latestSpiMiso = false
+                _spiClkStates.value = List(MAX_GRAPH_POINTS) { false }
+                _spiMosiStates.value = List(MAX_GRAPH_POINTS) { false }
+                _spiMisoStates.value = List(MAX_GRAPH_POINTS) { false }
             }
             "Digital IO" -> {
                 _digitalIoTraffic.value = emptyList()
-                _dioStates.value = emptyMap()
+                latestDioStates.clear()
+                defaultDioPins.forEach { latestDioStates[it] = false }
+                _dioStates.value = defaultDioPins.associateWith { List(MAX_GRAPH_POINTS) { false } }
             }
             "CAN" -> _canTraffic.value = emptyList()
             "UART" -> _uartTraffic.value = emptyList()
@@ -931,6 +1005,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTheme(theme: AppTheme) = viewModelScope.launch { appPreferences.saveTheme(theme) }
     fun setAnimationsEnabled(enabled: Boolean) = viewModelScope.launch { appPreferences.setAnimationsEnabled(enabled) }
+    fun setAdaptiveAnimationsEnabled(enabled: Boolean) = viewModelScope.launch { appPreferences.setAdaptiveAnimationsEnabled(enabled) }
     fun unlockDevMode() = viewModelScope.launch { appPreferences.setDevModeUnlocked(true) }
     fun setMockMode(enabled: Boolean) = viewModelScope.launch { appPreferences.setMockModeEnabled(enabled) }
     fun setBleBypass(enabled: Boolean) = viewModelScope.launch { appPreferences.setBleBypassEnabled(enabled) }
@@ -1159,6 +1234,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         const val RECORD_POLL_MS = 500L
+        const val GRAPH_TICK_MS = 50L
+        const val MAX_GRAPH_POINTS = 500
         const val LINK_LOG_TAG = "SbLink"
         val SIM_LOOP_FILES = setOf("can.txt", "uart.txt", "dio.txt", "i2c.txt", "spi.txt")
     }

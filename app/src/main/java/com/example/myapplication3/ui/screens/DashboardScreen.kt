@@ -28,6 +28,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import com.example.myapplication3.ui.theme.getProtocolColor
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
@@ -59,6 +60,7 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val exportPath by viewModel.exportPath.collectAsStateWithLifecycle()
     val batteryPercent by viewModel.batteryPercent.collectAsStateWithLifecycle()
+    val isDevModeUnlocked by viewModel.isDevModeUnlocked.collectAsStateWithLifecycle()
     
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
@@ -71,14 +73,27 @@ fun DashboardScreen(viewModel: MainViewModel, onNavigate: (String) -> Unit) {
         }
     }
 
-    val protocols = listOf(
-        ProtocolCard("I2C", "Inter-Integrated Circuit. A synchronous, multi-master, multi-slave, packet switched, single-ended, serial communication bus.", Icons.Default.SettingsInputComponent, Screen.I2C.route, Color(0xFF7BA4C6)),
-        ProtocolCard("SPI", "Serial Peripheral Interface. A synchronous serial communication interface specification used for short-distance communication, primarily in embedded systems.", Icons.Default.Memory, Screen.SPI.route, MaterialTheme.colorScheme.secondary),
-        ProtocolCard("Digital IO", "Digital Input/Output. Monitor general purpose high and low digital signal levels.", Icons.Default.ToggleOn, Screen.DigitalIO.route, MaterialTheme.colorScheme.tertiary),
-        ProtocolCard("CAN", "Controller Area Network. A robust vehicle bus standard designed to allow microcontrollers and devices to communicate with each other's applications.", Icons.Default.DirectionsCar, Screen.CAN.route, MaterialTheme.colorScheme.error),
-        ProtocolCard("UART", "Universal Asynchronous Receiver-Transmitter. A hardware device for asynchronous serial communication in which the data format and transmission speeds are configurable.", Icons.Default.Terminal, Screen.UART.route, Color(0xFF89B38D)),
-        ProtocolCard("Raw Data", "Direct hex dump of incoming bytes from the connected SignalBench hardware.", Icons.Default.DataObject, Screen.RawData.route, MaterialTheme.colorScheme.outline)
-    )
+    val i2cColor = getProtocolColor("I2C")
+    val spiColor = getProtocolColor("SPI")
+    val dioColor = getProtocolColor("Digital IO")
+    val canColor = getProtocolColor("CAN")
+    val uartColor = getProtocolColor("UART")
+    val rawColor = getProtocolColor("Raw Data")
+
+    val allProtocols = remember(i2cColor, spiColor, dioColor, canColor, uartColor, rawColor) {
+        listOf(
+            ProtocolCard("I2C", "Inter-Integrated Circuit. A synchronous, multi-master, multi-slave, packet switched, single-ended, serial communication bus.", Icons.Default.SettingsInputComponent, Screen.I2C.route, i2cColor),
+            ProtocolCard("SPI", "Serial Peripheral Interface. A synchronous serial communication interface specification used for short-distance communication, primarily in embedded systems.", Icons.Default.Memory, Screen.SPI.route, spiColor),
+            ProtocolCard("Digital IO", "Digital Input/Output. Monitor general purpose high and low digital signal levels.", Icons.Default.ToggleOn, Screen.DigitalIO.route, dioColor),
+            ProtocolCard("CAN", "Controller Area Network. A robust vehicle bus standard designed to allow microcontrollers and devices to communicate with each other's applications.", Icons.Default.DirectionsCar, Screen.CAN.route, canColor),
+            ProtocolCard("UART", "Universal Asynchronous Receiver-Transmitter. A hardware device for asynchronous serial communication in which the data format and transmission speeds are configurable.", Icons.Default.Terminal, Screen.UART.route, uartColor),
+            ProtocolCard("Raw Data", "Direct hex dump of incoming bytes from the connected SignalBench hardware.", Icons.Default.DataObject, Screen.RawData.route, rawColor)
+        )
+    }
+
+    val protocols = remember(isDevModeUnlocked, allProtocols) {
+        if (isDevModeUnlocked) allProtocols else allProtocols.filter { it.name != "Raw Data" }
+    }
 
     val pagerState = rememberPagerState(
         initialPage = protocols.size * 1000,

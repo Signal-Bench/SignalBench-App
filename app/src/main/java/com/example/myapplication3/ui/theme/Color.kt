@@ -1,5 +1,7 @@
 package com.example.myapplication3.ui.theme
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
 /**
@@ -66,3 +68,20 @@ val OnSurfaceDark = Color(0xFFE1E3DF)
 val SurfaceVariantDark = Color(0xFF404944)
 val OnSurfaceVariantDark = Color(0xFFBFC9C2)
 val OutlineDark = Color(0xFF89938D)
+
+/**
+ * Returns the distinctive theme color for a specific protocol by title label.
+ */
+@Composable
+fun getProtocolColor(title: String): Color {
+    return when (title) {
+        "I2C" -> Color(0xFF7BA4C6)
+        "SPI" -> MaterialTheme.colorScheme.secondary
+        "Digital IO" -> MaterialTheme.colorScheme.tertiary
+        "CAN" -> MaterialTheme.colorScheme.error
+        "UART" -> Color(0xFF89B38D)
+        "Raw Data" -> MaterialTheme.colorScheme.outline
+        else -> MaterialTheme.colorScheme.primary
+    }
+}
+
