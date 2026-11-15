@@ -27,6 +27,7 @@ import com.example.myapplication3.data.tlv.TlvDecoder
 import com.example.myapplication3.data.tlv.TlvPacket
 import com.example.myapplication3.service.BackgroundBleService
 import com.example.myapplication3.util.statusText
+import com.example.myapplication3.util.RowQueue
 import com.example.myapplication3.util.toAsciiString
 import com.example.myapplication3.util.toHexString
 import com.example.myapplication3.util.translateModbus
@@ -171,7 +172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val digitalIoTraffic: StateFlow<List<ProtocolData.DigitalIO>> = _digitalIoTraffic
     // DIO table items waiting for the next graph tick, oldest first. A DIO record becomes one item
     // per pin, so publishing per item rebuilt the table ~900x/s on a fast clock and starved the UI.
-    private val pendingDioTraffic = ArrayDeque<ProtocolData.DigitalIO>()
+    private val pendingDioTraffic = RowQueue<ProtocolData.DigitalIO>(TRAFFIC_ROWS)
 
     private val _canTraffic = MutableStateFlow<List<ProtocolData.CAN>>(emptyList())
     val canTraffic: StateFlow<List<ProtocolData.CAN>> = _canTraffic
@@ -506,8 +507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             is ProtocolData.I2C -> _i2cTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.SPI -> _spiTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.DigitalIO -> {
-                pendingDioTraffic.addLast(data)
-                if (pendingDioTraffic.size > TRAFFIC_ROWS) pendingDioTraffic.removeFirst()
+                pendingDioTraffic.add(data)
             }
             is ProtocolData.CAN -> _canTraffic.update { (listOf(data) + it).take(200) }
             is ProtocolData.UART -> _uartTraffic.update { (listOf(data) + it).take(200) }
@@ -816,9 +816,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Publishes the DIO table items queued since the last tick, newest first. */
     private fun flushDioTraffic() {
-        if (pendingDioTraffic.isEmpty()) return
-        val batch = pendingDioTraffic.reversed()
-        pendingDioTraffic.clear()
+        val batch = pendingDioTraffic.drainNewestFirst()
+        if (batch.isEmpty()) return
         _digitalIoTraffic.update { (batch + it).take(TRAFFIC_ROWS) }
     }
 
