@@ -230,6 +230,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isRecording: StateFlow<Map<String, Boolean>> = _isRecording
 
     private val recordingBuffers = mutableMapOf<String, MutableList<ProtocolData>>()
+    private val triggerPatterns = mutableMapOf<String, String>() // see cachedTriggerPattern
     private val _exportStatus = MutableSharedFlow<String>() 
     val exportStatus: SharedFlow<String> = _exportStatus
 
@@ -536,8 +537,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        val pattern = appPreferences.getTriggerPattern(protocol).first()
-        if (!isManual && pattern.isNotEmpty()) {
+        if (!isManual) {
             val hexData = when(data) {
                 is ProtocolData.I2C -> data.data.toHexString()
                 is ProtocolData.SPI -> data.mosi.toHexString()
@@ -546,8 +546,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 is ProtocolData.Raw -> data.data.toHexString()
                 else -> ""
             }
-            if (hexData.contains(pattern, ignoreCase = true)) {
-                toggleRecording(protocol, true)
+            // DIO (and anything without bytes) has nothing to match; skip the lookup entirely.
+            if (hexData.isNotEmpty()) {
+                val pattern = cachedTriggerPattern(protocol)
+                if (pattern.isNotEmpty() && hexData.contains(pattern, ignoreCase = true)) {
+                    toggleRecording(protocol, true)
+                }
             }
         }
 
@@ -555,6 +559,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val buffer = recordingBuffers.getOrPut(protocol) { mutableListOf<ProtocolData>() }
             buffer.add(data)
         }
+    }
+
+    /**
+     * The saved trigger pattern of [protocol], from memory. This runs for every streamed item, so it
+     * must not suspend: reading DataStore here (one main-thread round trip per item, ~900/s on a
+     * fast DIO clock) let the BLE queue overflow and drop packets. The first call subscribes to
+     * the preference and returns "" until DataStore has loaded (a few ms).
+     */
+    private fun cachedTriggerPattern(protocol: String): String {
+        triggerPatterns[protocol]?.let { return it }
+        triggerPatterns[protocol] = ""
+        appPreferences.getTriggerPattern(protocol)
+            .onEach { triggerPatterns[protocol] = it }
+            .launchIn(viewModelScope)
+        return ""
     }
 
     fun toggleRecording(protocol: String, start: Boolean) {
