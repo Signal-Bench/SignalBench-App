@@ -87,7 +87,11 @@ fun ProtocolConsoleScreen(
     val animationsEnabled by viewModel.animationsEnabled.collectAsStateWithLifecycle()
     val adaptiveAnimationsEnabled by viewModel.adaptiveAnimationsEnabled.collectAsStateWithLifecycle()
     
-    val translationMode by viewModel.getTranslationMode(title).collectAsState(TranslationMode.NORMAL)
+    // Remembered: getTranslationMode() builds a new Flow per call, and collecting a new Flow on every
+    // recomposition (20+/s while streaming) re-subscribed DataStore and briefly reset the mode to
+    // NORMAL, recomposing every table row twice per update.
+    val translationModeFlow = remember(title) { viewModel.getTranslationMode(title) }
+    val translationMode by translationModeFlow.collectAsState(TranslationMode.NORMAL)
 
     val batteryPercent by viewModel.batteryPercent.collectAsStateWithLifecycle()
 
