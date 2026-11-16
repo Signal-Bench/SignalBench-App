@@ -36,6 +36,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -531,7 +533,19 @@ fun DataTableRow(
         }
     } else 1f
 
-    Column(modifier = Modifier.alpha(alpha).scale(scale)) {
+    // alpha()/scale() always add a graphics layer, even at 1f; only add them while animating.
+    val rowAnim = if (alpha != 1f || scale != 1f) Modifier.alpha(alpha).scale(scale) else Modifier
+    // A DIO row is one record: expose it to accessibility as one node, not nine Texts. With any
+    // accessibility service on (TalkBack, autofill, auto-clickers), Compose rebuilds its semantics
+    // tree on every table update, and nine nodes per row made that most of the frame time.
+    val rowSemantics = if (data is ProtocolData.Dio) {
+        val order = if (mode == TranslationMode.BINARY_MSB) (7 downTo 0) else (0..7)
+        val desc = timeStr + ": " + order.joinToString(", ") { bit ->
+            "${bit + 1} " + if (data.level(bit)) "high" else "low"
+        }
+        Modifier.clearAndSetSemantics { contentDescription = desc }
+    } else Modifier
+    Column(modifier = rowAnim.then(rowSemantics)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

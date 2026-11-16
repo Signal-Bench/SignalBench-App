@@ -173,6 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // DIO table items waiting for the next graph tick, oldest first. A DIO record becomes one item
     // per pin, so publishing per item rebuilt the table ~900x/s on a fast clock and starved the UI.
     private val pendingDioTraffic = RowQueue<ProtocolData.DigitalIO>(TRAFFIC_ROWS)
+    private var dioTableTicks = 0
 
     private val _canTraffic = MutableStateFlow<List<ProtocolData.CAN>>(emptyList())
     val canTraffic: StateFlow<List<ProtocolData.CAN>> = _canTraffic
@@ -802,7 +803,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun tickLogicGraphs() {
         tickDioTrace(System.currentTimeMillis())
-        flushDioTraffic()
+        // The table is re-measured (and, with accessibility on, its semantics rebuilt) on every
+        // update; 5/s is plenty for rows nobody can read at 20/s. The graph stays at 20/s.
+        if (++dioTableTicks >= DIO_TABLE_EVERY_TICKS) {
+            dioTableTicks = 0
+            flushDioTraffic()
+        }
 
         _i2cSclStates.update { (it + latestI2cScl).takeLast(MAX_GRAPH_POINTS) }
         _i2cSdaStates.update { (it + latestI2cSda).takeLast(MAX_GRAPH_POINTS) }
@@ -1320,6 +1326,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val GRAPH_TICK_MS = 50L
         const val MAX_GRAPH_POINTS = 500
         const val TRAFFIC_ROWS = 200
+        const val DIO_TABLE_EVERY_TICKS = 4 // DIO table refresh = 4 x GRAPH_TICK_MS = 200 ms
         const val LINK_LOG_TAG = "SbLink"
         val SIM_LOOP_FILES = setOf("can.txt", "uart.txt", "dio.txt", "i2c.txt", "spi.txt")
     }
